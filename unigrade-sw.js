@@ -1,7 +1,7 @@
 // The cache contains public app files only. API requests always go to the network.
 const CACHE = 'unigrade-shell-2026-11-24-pwa28';
 const CORE = [
-  './', './index.html', './app.js?v=pwa-studio-23', './unigrade-pwa.css?v=22',
+  './', './index.html', './app.js?v=pwa-studio-23', './unigrade-pwa.css?v=23',
   './redesign.css?v=3', './studio.css?v=3', './buu-import.css?v=2', './gemini-coach.css?v=2',
   './pin.css?v=2', './mobile-layout.css?v=2', './workspace.css?v=3',
   './buu-import.js', './buu-sync.js', './buu-calendar.js', './calendar-export.js',

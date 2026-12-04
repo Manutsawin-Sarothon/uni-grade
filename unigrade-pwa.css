@@ -874,7 +874,6 @@ html body { background: var(--canvas); color: var(--ink); font-family: var(--bod
   #subjects-grid { border: 0; border-radius: 0; }
   #subjects-grid .subject-card { grid-template-columns: minmax(0, 1.65fr) minmax(0, .95fr) 38px; padding-inline: 0; min-height: 56px; }
   #subjects-grid .subject-card:has(.course-reorder) { grid-template-columns: minmax(0, 1.65fr) minmax(0, .95fr) 38px 80px; }
-  #subjects-grid :is(.subject-list-icon,.subject-list-copy .subject-list-meta,.course-arrow) { display: none; }
   #subjects-grid .subject-list-meta-desktop { display: block; font-size: 13px; }
   .target-hero-track, .target-axis, .target-hero-number small { display: none; }
   .target-hero { min-height: 290px; }
