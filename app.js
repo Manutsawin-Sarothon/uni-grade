@@ -77,7 +77,10 @@ const UI_ICONS = {
 };
 
 // Settings is authored near the modal markup but behaves as a regular app page.
-document.getElementById('main-wrap')?.appendChild(document.getElementById('view-settings'));
+const mainWrap = document.getElementById('main-wrap');
+mainWrap?.appendChild(document.getElementById('view-settings'));
+const appCopyright = mainWrap?.querySelector('.app-copyright');
+if (appCopyright) mainWrap.appendChild(appCopyright);
 
 // Helper for dynamic boundaries
 const getBoundaries = (s) => (s && s.customBoundaries) ? s.customBoundaries : DEFAULT_BOUNDARY;
