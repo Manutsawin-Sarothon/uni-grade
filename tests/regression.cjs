@@ -2,7 +2,7 @@ const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
 const path=require('path');const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
 const src=html.includes('<script type="module">')?html.match(/<script type="module">([\s\S]*?)<\/script>/)[1]:fs.readFileSync(path.join(__dirname,'../app.js'),'utf8');
 const mem=new Map(),elements=new Map();let server=null,listener,writes=0,confirmCallback;const timers=[];
-const ctx=vm.createContext({console,TextEncoder,Blob,URL,Date,JSON,Number,Set,Map,WeakMap,Uint8Array,document:{getElementById(id){if(!elements.has(id))elements.set(id,{hidden:false,addEventListener(){},style:{},setAttribute(){}});return elements.get(id)},documentElement:{setAttribute(){}},createElement(){return {click(){}}}},window:{addEventListener(){}},localStorage:{getItem:k=>mem.get(k)??null,setItem:(k,v)=>mem.set(k,v),removeItem:k=>mem.delete(k)},setTimeout:fn=>{timers.push(fn);return timers.length},clearTimeout(){},toast(){},setSyncStatus(){},renderApp(){},renderProfile(){},switchView(){},showConfirm:(a,b,c,cb)=>confirmCallback=cb,doc:()=>({path:'test-user'}),onSnapshot:(ref,fn)=>{listener=fn;return ()=>{}},runTransaction:async(db,fn)=>fn({get:async()=>({exists:()=>!!server,data:()=>server}),set:(ref,data)=>{server=data;writes++}})});
+const ctx=vm.createContext({console,TextEncoder,Blob,URL,Date,JSON,Number,Set,Map,WeakMap,Uint8Array,document:{getElementById(id){if(!elements.has(id))elements.set(id,{hidden:false,addEventListener(){},style:{},setAttribute(){},dataset:{}});return elements.get(id)},documentElement:{setAttribute(){}},createElement(){return {click(){}}}},window:{addEventListener(){}},localStorage:{getItem:k=>mem.get(k)??null,setItem:(k,v)=>mem.set(k,v),removeItem:k=>mem.delete(k)},setTimeout:fn=>{timers.push(fn);return timers.length},clearTimeout(){},toast(){},setSyncStatus(){},renderApp(){},renderProfile(){},switchView(){},showConfirm:(a,b,c,cb)=>confirmCallback=cb,doc:()=>({path:'test-user'}),onSnapshot:(ref,fn)=>{listener=fn;return ()=>{}},runTransaction:async(db,fn)=>fn({get:async()=>({exists:()=>!!server,data:()=>server}),set:(ref,data)=>{server=data;writes++}})});
 const run=x=>vm.runInContext(x,ctx);let tests=0;const check=(name,fn)=>{fn();tests++;console.log('PASS',name)};
 run(fs.readFileSync(path.join(__dirname,'../buu-calendar.js'),'utf8').replace(/export /g,''));
 run(fs.readFileSync(path.join(__dirname,'../buu-sync.js'),'utf8').split('export function normalizeRegSync')[1].split('export function applyRegUpdate')[0].replace(/^/, 'function normalizeRegSync'));
@@ -29,9 +29,13 @@ check('GPA trend orders dated terms from oldest to newest without moving undated
 run(src.slice(src.indexOf('const UI_ICONS ='),src.indexOf('// Settings is authored')));
 run(src.slice(src.indexOf('const EMPTY_ICONS ='),src.indexOf('// Reusable Chart.js tooltip config')));
 run(src.slice(src.indexOf('const termDescription ='),src.indexOf('const renderApp =')));
-run(src.slice(src.indexOf('const renderTargetView ='),src.indexOf('const targetEditInput =')));
+run(src.slice(src.indexOf('const gradeReactions ='),src.indexOf('const renderGradeReaction =')));
+run(src.slice(src.indexOf('let targetRangeOwner = null'),src.indexOf('const getAllDeadlines =')));
 check('GPA target page renders with and without pending courses',()=>{
   assert.match(run(`renderTargetView();document.getElementById('target-summary-box').innerHTML`),/3\.00/);
+  assert.match(elements.get('target-summary-box').innerHTML,/type="range"[^>]*min="0" max="4" step="0\.01"/);
+  assert.match(elements.get('target-summary-box').innerHTML,/aria-labelledby="target-gpa-label"/);
+  assert.match(elements.get('target-summary-box').innerHTML,/<span>0<\/span><span>0\.5<\/span>[\s\S]*<span>3<\/span><span>3\.5<\/span><span>4<\/span>/);
   assert.match(elements.get('target-list-container').innerHTML,/ยังไม่มีวิชาเรียน/);
   assert.match(run(`(()=>{
     const term = getTerm();
@@ -44,6 +48,27 @@ check('GPA target page renders with and without pending courses',()=>{
     }
   })()`),/วิชาทดสอบ/);
   assert.match(elements.get('page-description').textContent,/เหลือประเมิน 3 หน่วยกิต/);
+});
+check('GPA target reaction follows the selected goal grade',()=>{
+  const previous = run('appData.gpaTarget');
+  try {
+    run('appData.gpaTarget = 3.5; renderTargetView()');
+    assert.equal(elements.get('target-reaction-card').dataset.grade,'B+');
+    assert.match(elements.get('target-reaction-card').innerHTML,/nual-grade-b-plus\.webp/);
+    run('appData.gpaTarget = 0; renderTargetView()');
+    assert.equal(elements.get('target-reaction-card').dataset.grade,'F');
+    assert.match(elements.get('target-reaction-card').innerHTML,/nual-grade-f\.webp/);
+  } finally {
+    run(`appData.gpaTarget = ${previous}; renderTargetView()`);
+  }
+});
+check('GPA target slider snaps to half-point stops',()=>{
+  assert.equal(run('snapTargetGpa(3.24)'),3);
+  assert.equal(run('snapTargetGpa(3.26)'),3.5);
+  assert.equal(run('stepTargetGpa(1.38,1)'),1.5);
+  assert.equal(run('stepTargetGpa(1.38,-1)'),1);
+  assert.equal(run('snapTargetGpa(-1)'),0);
+  assert.equal(run('snapTargetGpa(5)'),4);
 });
 check('custom boundaries survive load',()=>assert.equal(run(`(()=>{const s=normalizeSubject({id:1,credits:3,customBoundaries:{...DEFAULT_BOUNDARY,A:90,'B+':85},categories:[]});return scoreToGrade(85,s).letter;})()`),'B+'));
 check('remote replacement does not reuse stale cache',()=>assert.equal(run(`(()=>{const a={id:1,categories:[{items:[{score:85,maxScore:100,weight:100,locked:true}]}]};calcSubject(a);const b=JSON.parse(JSON.stringify(a));b.categories[0].items[0].score=60;return calcSubject(b).score;})()`),60));
@@ -62,7 +87,6 @@ check('CSV supports quoted commas/newlines/escaped quotes',()=>assert.equal(run(
 check('CSV preserves zero credit',()=>assert.equal(run(`csvSubjects('subject,credits,grade\\nTest,0,A').subjects[0].credits`),0));
 check('CSV rejects invalid grades and credits',()=>assert.equal(run(`csvSubjects('Test,-3,A\\nOther,3,Z').errors.length`),2));
 check('CSV rejects unclosed quotes',()=>assert.throws(()=>run(`parseCSV('"unclosed')`)));
-const map=src.match(/const mapGPtoLetter = (.*);/)[1];run('const mapGPtoLetter='+map+';');
 check('required 3.20 rounds up to B+',()=>assert.equal(run('mapGPtoLetter(3.2)'),'B+'));
 check('storage keys separate guest and accounts',()=>{run(`storageSet('guest_mode','true')`);assert.equal(run('dataKey()'),'st_data:guest');run(`storageSet('guest_mode','false')`);assert.equal(run('dataKey()'),'st_data:user:user-a');});
 (async()=>{

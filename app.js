@@ -386,65 +386,6 @@ const checkPerfectScore = (score, maxScore) => {
 console.log('%c Unigrade', 'font-size:24px;font-weight:800;color:#5856d6;');
 console.log('%cสร้างด้วยความรักเพื่อนักศึกษาไทย', 'font-size:13px;color:#636366;');
 
-// The switcher stays attached to the trigger on wide screens and becomes a sheet on phones.
-const placeTermMenu = () => {
-  const trigger = document.getElementById('term-trigger');
-  const menu = document.getElementById('term-list');
-  if (!trigger || !menu.classList.contains('open')) return;
-  if (window.innerWidth <= 650) {
-    menu.style.left = '';
-    menu.style.top = '';
-    return;
-  }
-  const box = trigger.getBoundingClientRect();
-  const width = Math.min(340, window.innerWidth - 32);
-  menu.style.left = `${Math.max(16, Math.min(box.right - width, window.innerWidth - width - 16))}px`;
-  menu.style.top = `${Math.max(16, Math.min(box.bottom + 10, window.innerHeight - menu.offsetHeight - 16))}px`;
-};
-window.toggleTermDropdown = (force) => {
-  const menu = document.getElementById('term-list');
-  const overlay = document.getElementById('dropdown-overlay');
-  const trigger = document.getElementById('term-trigger');
-  const open = typeof force === 'boolean' ? force : !menu.classList.contains('open');
-  if (open) {
-    menu.hidden = false; menu.inert = false; menu.setAttribute('aria-hidden', 'false');
-    overlay.hidden = false; overlay.setAttribute('aria-hidden', 'false');
-  }
-  menu.classList.toggle('open', open);
-  overlay.classList.toggle('open', open);
-  trigger.classList.toggle('open', open);
-  trigger.setAttribute('aria-expanded', String(open));
-  document.body.classList.toggle('term-menu-open', open);
-  if (open) {
-    placeTermMenu();
-    (menu.querySelector('.term-item[aria-current="true"]') || menu.querySelector('.term-item'))?.focus();
-  } else {
-    menu.inert = true; menu.hidden = true; menu.setAttribute('aria-hidden', 'true');
-    overlay.hidden = true; overlay.setAttribute('aria-hidden', 'true');
-    menu.style.left = '';
-    menu.style.top = '';
-    trigger.focus({preventScroll:true});
-  }
-};
-window.addEventListener('resize', placeTermMenu);
-document.addEventListener('keydown', event => {
-  const menu = document.getElementById('term-list');
-  if (!menu.classList.contains('open')) return;
-  if (event.key === 'Escape') { event.preventDefault(); toggleTermDropdown(false); return; }
-  if (event.key === 'Tab') {
-    const controls = [...menu.querySelectorAll('button:not([disabled])')];
-    const first = controls[0], last = controls[controls.length - 1];
-    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-    return;
-  }
-  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-  const items = [...menu.querySelectorAll('.term-item')];
-  const index = items.indexOf(document.activeElement);
-  const next = event.key === 'ArrowDown' ? (index + 1) % items.length : (index - 1 + items.length) % items.length;
-  if (items.length) { event.preventDefault(); items[next].focus(); }
-});
-
 // SVG icon presets for modals
 const MODAL_ICONS = {
   warn:   { bg: 'var(--orange-light)', svg: `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="var(--orange)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>` },
@@ -516,7 +457,7 @@ const applyTheme = () => {
 };
 applyTheme();
 deviceTheme?.addEventListener('change', () => {
-  if (themeChoice === 'system') { applyTheme(); renderApp(); }
+  if (themeChoice === 'system') { applyTheme(); updateThemeShortcut(); renderApp(); }
 });
 let authTransition = false, dataOwner = null, remotePayload, localDirty = false, writingPayload = null, syncConflict = false, syncGeneration = 0, syncInFlight = null;
 const dataKey = () => storageGet('guest_mode') === 'true' ? 'st_data:guest' : userId ? 'st_data:user:'+userId : null;
@@ -1175,18 +1116,39 @@ const confirmDiscardSubject = proceed => {
 const compactTermLayout = matchMedia('(max-width: 900px)');
 const termSelector = document.querySelector('#top-nav .term-selector');
 const termSelectorHome = termSelector.parentElement;
+const termSelect = document.getElementById('term-select');
 const pageHeading = document.querySelector('#main-wrap .page-heading');
+const placeDashboardActions = () => {
+  const dashboard = document.getElementById('view-dashboard');
+  const anchor = dashboard?.querySelector('.dashboard-actions-anchor');
+  const actions = pageHeading.querySelector('.dashboard-actions') || dashboard?.querySelector('.dashboard-actions');
+  if (!anchor || !actions) return;
+  const showInHeading = currentView === 'dashboard' && !dashboard.classList.contains('dashboard-onboarding') && !compactTermLayout.matches;
+  if (showInHeading) pageHeading.append(actions);
+  else anchor.after(actions);
+};
 const placeTermSelector = () => {
   const inHeading = compactTermLayout.matches && ['subjects', 'targets'].includes(currentView);
   const destination = inHeading ? pageHeading : termSelectorHome;
   if (termSelector.parentElement === destination) return;
-  const trigger = document.getElementById('term-trigger');
-  const restoreFocus = document.activeElement === trigger;
+  const restoreFocus = document.activeElement === termSelect;
   destination.append(termSelector);
-  if (restoreFocus) trigger.focus({preventScroll:true});
-  placeTermMenu();
+  if (restoreFocus) termSelect.focus({preventScroll:true});
 };
+termSelect.addEventListener('change', () => {
+  const id = Number(termSelect.value);
+  termSelect.value = String(currentTermId);
+  if (id === currentTermId || !appData.terms.some(term => term.id === id)) return;
+  confirmDiscardSubject(() => {
+    currentTermId = id;
+    currentSubjId = null;
+    saveData();
+    switchView(currentView === 'subject' ? 'subjects' : currentView);
+    playTermChangeAnimation();
+  });
+});
 compactTermLayout.addEventListener('change', placeTermSelector);
+compactTermLayout.addEventListener('change', placeDashboardActions);
 
 const switchView = (view, subjId = null, fromHistory = false) => {
   if (isDraftSubject() && (view !== 'subject' || (subjId !== null && subjId !== currentSubjId))) {
@@ -1270,7 +1232,31 @@ document.querySelectorAll('.dock-item[data-view]').forEach(button => {
   });
 });
 
+const sidebarToggle = document.getElementById('sidebar-toggle');
+const mainApp = document.getElementById('main-app');
+const updateSidebarToggle = (collapsed, persist = false) => {
+  mainApp.classList.toggle('sidebar-collapsed', collapsed);
+  sidebarToggle.setAttribute('aria-expanded', String(!collapsed));
+  sidebarToggle.setAttribute('aria-label', collapsed ? 'ขยายแถบนำทาง' : 'ย่อแถบนำทาง');
+  sidebarToggle.title = collapsed ? 'ขยายแถบนำทาง' : 'ย่อแถบนำทาง';
+  const showTooltips = collapsed && !compactTermLayout.matches;
+  document.querySelectorAll('.apple-dock .dock-item[data-tooltip]').forEach(button => {
+    button.title = showTooltips ? button.dataset.tooltip : '';
+  });
+  const regButton = document.querySelector('.sidebar-reg');
+  if (regButton) regButton.title = showTooltips ? 'อัปเดตข้อมูลจาก BUU REG' : '';
+  if (persist) storageSet('st_sidebar_collapsed', String(collapsed));
+};
+updateSidebarToggle(storageGet('st_sidebar_collapsed') === 'true');
+sidebarToggle.addEventListener('click', () => {
+  updateSidebarToggle(!mainApp.classList.contains('sidebar-collapsed'), true);
+});
+compactTermLayout.addEventListener('change', () => {
+  updateSidebarToggle(mainApp.classList.contains('sidebar-collapsed'));
+});
+
 const themeOptions = document.querySelectorAll('[data-theme-choice]');
+const mobileThemeToggle = document.getElementById('mobile-theme-toggle');
 const updateThemeOptions = () => {
   for (const option of themeOptions) {
     option.setAttribute('aria-pressed', String(option.dataset.themeChoice === themeChoice));
@@ -1278,18 +1264,32 @@ const updateThemeOptions = () => {
   document.getElementById('settings-theme-summary').textContent =
     {system:'ตามระบบ', light:'โหมดสว่าง', dark:'โหมดมืด'}[themeChoice];
 };
+const updateThemeShortcut = () => {
+  const isDark = document.documentElement.dataset.theme === 'dark';
+  const nextTheme = isDark ? 'สว่าง' : 'มืด';
+  mobileThemeToggle.setAttribute('aria-label', `เปลี่ยนเป็นธีม${nextTheme}`);
+  mobileThemeToggle.title = `เปลี่ยนเป็นธีม${nextTheme}`;
+  mobileThemeToggle.querySelector('[data-theme-icon="dark"]').hidden = isDark;
+  mobileThemeToggle.querySelector('[data-theme-icon="light"]').hidden = !isDark;
+};
+const setThemeChoice = choice => {
+  themeChoice = choice;
+  storageSet('st_theme', choice);
+  applyTheme();
+  updateThemeOptions();
+  updateThemeShortcut();
+  renderApp();
+};
 updateThemeOptions();
+updateThemeShortcut();
 document.getElementById('btn-theme-toggle-modal').addEventListener('click', () => {
   updateThemeOptions();
   openModal('settings-theme');
 });
-themeOptions.forEach(option => option.addEventListener('click', () => {
-  themeChoice = option.dataset.themeChoice;
-  storageSet('st_theme', themeChoice);
-  applyTheme();
-  updateThemeOptions();
-  renderApp();
-}));
+themeOptions.forEach(option => option.addEventListener('click', () => setThemeChoice(option.dataset.themeChoice)));
+mobileThemeToggle.addEventListener('click', () => {
+  setThemeChoice(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+});
 window.openInfoTab = (tab = 'guide') => {
   const modal = document.getElementById('info-modal');
   const titles = {guide:'วิธีใช้ UniGrade', privacy:'ความเป็นส่วนตัว', terms:'ข้อกำหนดการใช้งาน'};
@@ -1353,15 +1353,15 @@ const loadHideGradesSetting = () => {
 
 const playTermChangeAnimation = () => {
   const main = document.getElementById('main-wrap');
-  const trigger = document.getElementById('term-trigger');
+  const selector = document.getElementById('term-select');
   main?.classList.remove('term-changing');
-  trigger?.classList.remove('term-changing');
+  selector?.classList.remove('term-changing');
   if (main) void main.offsetWidth;
   main?.classList.add('term-changing');
-  trigger?.classList.add('term-changing');
+  selector?.classList.add('term-changing');
   window.setTimeout(() => {
     main?.classList.remove('term-changing');
-    trigger?.classList.remove('term-changing');
+    selector?.classList.remove('term-changing');
   }, 520);
 };
 
@@ -1391,9 +1391,7 @@ const renderApp = () => {
   if(!hasAppInitialized) return; 
   
   const term = getTerm();
-  const termLabel = document.getElementById('term-label');
-  termLabel.textContent = regTermKey(term).replace('/', ' / ') || term?.name || 'เลือกเทอม';
-  termLabel.title = termDescription(term);
+  termSelect.title = termDescription(term);
   const description = document.getElementById('page-description');
   if (currentView === 'dashboard') description.textContent = termDescription(term);
   if (currentView === 'subjects') {
@@ -1407,48 +1405,20 @@ const renderApp = () => {
   updateHideGradesUI();
   
   // Render Term List — skip if content unchanged
-  const termSig = currentTermId + '|' + appData.terms.map(t => t.id + ':' + t.name + ':' + (t.subjects?.length || 0)).join('|');
+  const termSig = JSON.stringify(appData.terms.map(term => [term.id, term.name, regTermKey(term)]));
   if (renderApp._lastTermSig !== termSig) {
     renderApp._lastTermSig = termSig;
-    const menu = document.getElementById('term-list');
-    menu.innerHTML = `<div class="term-menu-head"><div><h2 id="term-menu-title">เปลี่ยนเทอม</h2><p>เลือกเทอมที่ต้องการดูผลการเรียน</p></div><button type="button" class="term-menu-close" aria-label="ปิดเมนู" onclick="toggleTermDropdown(false)">${UI_ICONS.close}</button></div><div class="term-menu-items"></div>`;
-    const items = menu.querySelector('.term-menu-items');
-    appData.terms.forEach((term, index) => {
-      const item = document.createElement('button');
-      const active = term.id === currentTermId;
-      item.type = 'button';
-      item.className = 'term-item' + (active ? ' active' : '');
-      item.style.setProperty('--term-order', index);
-      item.dataset.id = term.id;
-      if (active) item.setAttribute('aria-current', 'true');
-      const number = document.createElement('span');
-      number.className = 'term-index';
-      number.textContent = String(index + 1).padStart(2, '0');
-      const detail = document.createElement('span');
-      detail.className = 'term-detail';
-      const name = document.createElement('strong');
-      name.textContent = term.name;
-      const count = document.createElement('small');
-      count.textContent = `${term.subjects?.length || 0} วิชา`;
-      detail.append(name, count);
-      const state = document.createElement('span');
-      state.className = 'term-state';
-      if (active) state.textContent = 'กำลังดู';
-      else state.innerHTML = UI_ICONS.arrowUpRight;
-      item.append(number, detail, state);
-      item.addEventListener('click', () => {
-        if (term.id === currentTermId) { toggleTermDropdown(false); return; }
-        toggleTermDropdown(false);
-        confirmDiscardSubject(() => {
-          currentTermId = term.id; currentSubjId = null; saveData();
-          switchView(currentView === 'subject' ? 'subjects' : currentView);
-          playTermChangeAnimation();
-        });
-      });
-      items.append(item);
+    const options = document.createDocumentFragment();
+    appData.terms.forEach(term => {
+      const option = document.createElement('option');
+      option.value = String(term.id);
+      option.textContent = regTermKey(term).replace('/', ' / ') || term.name;
+      option.title = termDescription(term);
+      options.append(option);
     });
-    placeTermMenu();
+    termSelect.replaceChildren(options);
   }
+  termSelect.value = String(currentTermId);
 
   if (currentView === 'dashboard') renderDashboard();
   else if (currentView === 'subjects') renderSubjectsList();
@@ -1459,6 +1429,7 @@ const renderApp = () => {
   renderRegSyncStatus();
   document.getElementById('settings-conflict-action').hidden = !syncConflict;
   renderSettingsTerms();
+  placeDashboardActions();
 };
 
 const dateLabel = (value, includeYear = false) => new Date(value).toLocaleDateString('th-TH', {
@@ -1554,6 +1525,9 @@ const renderDashboard = () => {
     document.getElementById('page-title').textContent = showRegIntro ? 'เริ่มต้น UniGrade' : 'ภาพรวมการเรียน';
     document.getElementById('page-description').textContent = showRegIntro ? '' : termDescription(getTerm());
   }
+  const dashboardActionsAnchor = dashboard.querySelector('.dashboard-actions-anchor');
+  const headingActions = pageHeading.querySelector('.dashboard-actions');
+  if (dashboardActionsAnchor && headingActions) dashboardActionsAnchor.after(headingActions);
   dashboard.innerHTML = `
     ${useWideWorkspace ? `<section class="dashboard-goal workspace-overview" aria-label="สรุปผลการเรียนเทอมนี้">
       <dl class="workspace-metrics">
@@ -1588,6 +1562,7 @@ const renderDashboard = () => {
       </button>
       <p class="gpa-hero-note grade-letter ${isReachable ? '' : 'goal-alert'}"${isReachable ? ' hidden' : ''}>${goalMessage}</p>
     </section>`}
+    <span class="dashboard-actions-anchor" hidden></span>
     <div class="dashboard-actions no-print">
       <button class="btn btn-outline" type="button" onclick="updateRegNow()" data-reg-update>${UI_ICONS.sync} อัปเดต REG</button>
       <button class="btn btn-accent" type="button" onclick="startSubjectDraft()">${UI_ICONS.plus} เพิ่มรายวิชา</button>
@@ -1611,7 +1586,14 @@ const renderDashboard = () => {
       <div class="history-chart"><canvas id="chart-dashboard-trend" role="img" aria-label="แนวโน้ม GPA รายเทอม"></canvas></div>
       ${useWideWorkspace ? '<details class="workspace-trend-values grade-letter"><summary>ดู GPA รายเทอม</summary><table><thead><tr><th scope="col">เทอม</th><th scope="col">GPA</th></tr></thead><tbody></tbody></table></details>' : ''}
     </section>
-    <button type="button" class="btn btn-outline dashboard-coach" onclick="openGeminiCoach('term')">วางแผนการอ่านกับนวล</button>
+    <button type="button" class="dashboard-coach" onclick="openGeminiCoach('term')">
+      <span class="dashboard-coach-art" aria-hidden="true"><img src="assets/nual-gpa-book.webp" width="128" height="114" alt=""></span>
+      <span class="dashboard-coach-copy">
+        <strong class="dashboard-coach-title">วางแผนการอ่านกับนวล</strong>
+        <span class="dashboard-coach-description">เลือกวิชาและเวลาว่าง แล้วให้นวลช่วยจัดแผนอ่านรายสัปดาห์</span>
+        <span class="dashboard-coach-action">เริ่มวางแผน<span aria-hidden="true">${UI_ICONS.arrowUpRight}</span></span>
+      </span>
+    </button>
     <details class="dashboard-howto ani" id="howto-details" ${howToExpanded ? 'open' : ''}>
       <summary aria-controls="howto-content">
         <div class="howto-head">
@@ -1646,6 +1628,7 @@ const renderDashboard = () => {
   } else {
     renderGpaTrend('chart-dashboard-trend', 'dashTrend');
   }
+  placeDashboardActions();
 };
 
 const renderStudyCalendar = () => {
@@ -2376,10 +2359,21 @@ document.getElementById('btn-reorder-subjects')?.addEventListener('click', () =>
   toast('บันทึกลำดับเรียบร้อย');
 });
 
+let targetRangeOwner = null, targetRangeTerm = null;
+const mapGPtoLetter = gp => [...GRADES].reverse().find(g => GP[g] + 1e-9 >= gp) || 'A';
+const renderTargetReaction = gp => {
+  const panel = document.getElementById('target-reaction-card');
+  const letter = mapGPtoLetter(gp);
+  if (panel.dataset.grade === letter) return;
+  panel.dataset.grade = letter;
+  panel.innerHTML = gradeReactionCard(letter, 'เกรดเป้าหมาย');
+};
 const renderTargetView = () => {
   const subjects = getSubjects();
   const currentTarget = appData.gpaTarget ?? 3.0;
   const targetSummary = document.getElementById('target-summary-box');
+  targetRangeOwner = dataKey();
+  targetRangeTerm = currentTermId;
   let cGp = 0;
   const rem = [];
   subjects.forEach(s => {
@@ -2394,19 +2388,25 @@ const renderTargetView = () => {
   let reqGp = null, feasible = true;
   if (remCr > 0) { reqGp = (currentTarget * totalCr - cGp) / remCr; if (reqGp > 4.0) feasible = false; if (reqGp < 0) reqGp = 0; }
   
-  const mapGPtoLetter = gp => [...GRADES].reverse().find(g => GP[g] + 1e-9 >= gp) || 'A';
-  
   document.getElementById('page-description').textContent = `${termDescription(getTerm())} · เหลือประเมิน ${remCr} หน่วยกิต`;
   const goalCopy = reqGp === null ? (subjects.length ? 'ประเมินครบทุกวิชาแล้ว' : 'เพิ่มวิชาเพื่อคำนวณเกรดขั้นต่ำ') :
     feasible ? `เกรดเฉลี่ยของวิชาที่เหลือต้องได้อย่างน้อย ${reqGp.toFixed(2)}` : 'เป้าหมายนี้ต้องใช้ GPA สูงกว่า 4.00';
   targetSummary.innerHTML = `<div class="target-hero">
-    <div class="target-hero-label">GPA เป้าหมาย</div>
-    <div class="target-hero-number grade-letter">${currentTarget.toFixed(2)} <small>จาก 4.00</small></div>
-    <div class="target-hero-track grade-letter" aria-hidden="true"><span style="width:${currentTarget / 4 * 100}%"></span></div>
-    <div class="target-axis grade-letter" aria-hidden="true"><span>0.00</span><span>4.00</span></div>
+    <div class="target-hero-summary">
+      <div class="target-hero-label" id="target-gpa-label">GPA เป้าหมาย</div>
+      <div class="target-hero-number grade-letter"><span id="target-gpa-output">${currentTarget.toFixed(2)}</span> <small>จาก 4.00</small></div>
+    </div>
+    <div class="target-hero-range">
+      <input class="target-gpa-slider grade-letter" id="target-gpa-range" type="range" min="0" max="4" step="0.01" value="${currentTarget.toFixed(2)}" style="--target-progress:${currentTarget / 4 * 100}%" aria-labelledby="target-gpa-label" aria-valuetext="${currentTarget.toFixed(2)} จาก 4.00">
+      <div class="target-gpa-ticks grade-letter" aria-hidden="true"><span>0</span><span>0.5</span><span>1</span><span>1.5</span><span>2</span><span>2.5</span><span>3</span><span>3.5</span><span>4</span></div>
+    </div>
     <p class="target-hero-explanation grade-letter ${feasible ? '' : 'target-unreachable'}">${goalCopy}</p>
-    <button type="button" class="btn btn-outline target-edit-trigger" aria-label="แก้ไขเป้าหมาย" aria-haspopup="dialog" onclick="openTargetEditor()">แก้ไข</button>
+    <section id="target-reaction-container" class="target-reaction" data-grade-sensitive aria-labelledby="target-reaction-heading">
+      <h2 id="target-reaction-heading">นวลตอบรับเป้าหมาย GPA</h2>
+      <div id="target-reaction-card" aria-live="polite"></div>
+    </section>
   </div>`;
+  renderTargetReaction(currentTarget);
   const body = rem.length ? rem.map(subject => {
     const required = feasible && reqGp !== null ? mapGPtoLetter(reqGp) : '–';
     return `<button type="button" class="target-course" onclick="openTargetCourse(${Number(subject.id)}, '${required}')">
@@ -2423,23 +2423,43 @@ const renderTargetView = () => {
   </div>`;
 };
 
-const targetEditInput = document.getElementById('target-edit-value');
-let targetOwner, targetTerm;
-window.openTargetEditor = () => {
-  targetOwner = dataKey();
-  targetTerm = currentTermId;
-  targetEditInput.value = Number(appData.gpaTarget ?? 3).toFixed(2);
-  document.getElementById('target-edit-subtitle').textContent = termDescription(getTerm());
-  openModal('target-edit-page');
+const targetSummaryBox = document.getElementById('target-summary-box');
+const targetGpaStep = 0.5;
+const snapTargetGpa = value => Math.min(4, Math.max(0, Math.round(value / targetGpaStep) * targetGpaStep));
+const stepTargetGpa = (value, direction) => {
+  const scaledValue = value / targetGpaStep;
+  const nextStop = direction > 0 ? Math.floor(scaledValue + 1e-9) + 1 : Math.ceil(scaledValue - 1e-9) - 1;
+  return Math.min(4, Math.max(0, nextStop * targetGpaStep));
 };
-document.getElementById('target-edit-form').addEventListener('submit', event => {
-  event.preventDefault();
-  if (!targetOwner || targetOwner !== dataKey() || targetTerm !== currentTermId) return;
-  appData.gpaTarget = targetEditInput.valueAsNumber;
+targetSummaryBox.addEventListener('input', event => {
+  const range = event.target;
+  if (!(range instanceof HTMLInputElement) || range.id !== 'target-gpa-range') return;
+  const value = snapTargetGpa(range.valueAsNumber);
+  range.value = String(value);
+  document.getElementById('target-gpa-output').textContent = value.toFixed(2);
+  range.style.setProperty('--target-progress', `${value / 4 * 100}%`);
+  range.setAttribute('aria-valuetext', `${value.toFixed(2)} จาก 4.00`);
+  renderTargetReaction(value);
+});
+targetSummaryBox.addEventListener('change', event => {
+  const range = event.target;
+  if (!(range instanceof HTMLInputElement) || range.id !== 'target-gpa-range') return;
+  if (!targetRangeOwner || targetRangeOwner !== dataKey() || targetRangeTerm !== currentTermId) return;
+  appData.gpaTarget = snapTargetGpa(range.valueAsNumber);
   saveData();
-  closeModal('target-edit-page');
   renderTargetView();
-  document.querySelector('.target-edit-trigger')?.focus({preventScroll:true});
+  document.getElementById('target-gpa-range')?.focus({preventScroll:true});
+});
+targetSummaryBox.addEventListener('keydown', event => {
+  const range = event.target;
+  if (!(range instanceof HTMLInputElement) || range.id !== 'target-gpa-range') return;
+  const direction = ['ArrowRight', 'ArrowUp'].includes(event.key) ? 1 :
+    ['ArrowLeft', 'ArrowDown'].includes(event.key) ? -1 : 0;
+  if (!direction) return;
+  event.preventDefault();
+  range.value = String(stepTargetGpa(range.valueAsNumber, direction));
+  range.dispatchEvent(new Event('input', { bubbles: true }));
+  range.dispatchEvent(new Event('change', { bubbles: true }));
 });
 
 const getAllDeadlines = () => {
@@ -2756,10 +2776,19 @@ const pdfWrap = document.getElementById('pdf-export-wrap');
 const pdfFeedback = document.getElementById('pdf-export-feedback');
 const pdfDownload = document.getElementById('pdf-export-download');
 const pdfPrint = document.getElementById('pdf-export-print');
+const pdfTermSelect = document.getElementById('pdf-export-term');
 const pdfName = document.getElementById('pdf-export-name');
 const pdfGrades = document.getElementById('pdf-export-grades');
 const reportArt = 'assets/nual-gpa-book.webp';
+const populateReportTermSelect = select => {
+  const selected = getTerm();
+  select.replaceChildren(...chronologicalTerms(appData.terms).map(term => new Option(analyticsTermLabel(term), String(term.id))));
+  select.value = String(selected.id);
+  return selected;
+};
+const selectedReportTerm = select => appData.terms.find(term => String(term.id) === select.value) || getTerm();
 const updatePdfActions = () => {
+  pdfTermSelect.disabled = pdfBusy;
   pdfDownload.hidden = !navigator.onLine;
   pdfDownload.disabled = pdfBusy || !pdfTerm?.subjects.length;
   pdfPrint.disabled = pdfBusy || !pdfTerm?.subjects.length;
@@ -2773,13 +2802,19 @@ const updatePdfPreview = () => {
   </div><img src="${reportArt}" width="72" height="64" alt="">`;
 };
 document.getElementById('btn-export-pdf').addEventListener('click', () => {
-  pdfTerm = getTerm();
+  pdfTerm = populateReportTermSelect(pdfTermSelect);
   pdfName.checked = false;
   pdfGrades.checked = !document.documentElement.classList.contains('hide-grades');
   pdfFeedback.textContent = pdfTerm.subjects.length ? '' : 'เพิ่มรายวิชาก่อนส่งออกรายงาน';
   updatePdfPreview();
   updatePdfActions();
   openModal('pdf-export-modal');
+});
+pdfTermSelect.addEventListener('change', () => {
+  pdfTerm = selectedReportTerm(pdfTermSelect);
+  pdfFeedback.textContent = pdfTerm.subjects.length ? '' : 'เพิ่มรายวิชาก่อนส่งออกรายงาน';
+  updatePdfPreview();
+  updatePdfActions();
 });
 pdfName.addEventListener('change', updatePdfPreview);
 pdfGrades.addEventListener('change', updatePdfPreview);
@@ -2936,6 +2971,7 @@ const shareCreate = document.getElementById('share-create');
 const shareFeedback = document.getElementById('share-feedback');
 const shareLinkInput = document.getElementById('share-link-text');
 const shareResult = document.getElementById('share-result');
+const shareTermSelect = document.getElementById('share-term-select');
 let shareTerm = null;
 let shareWriting = false;
 const shareUid = () => db && userId && auth?.currentUser?.uid === userId && storageGet('guest_mode') !== 'true' ? userId : null;
@@ -2961,6 +2997,7 @@ const recentShareRecords = uid => {
 };
 function updateShareAvailability() {
   if (shareModal.hidden) return;
+  shareTermSelect.disabled = shareWriting;
   const unavailable = !navigator.onLine ? 'เชื่อมต่ออินเทอร์เน็ตเพื่อสร้างลิงก์'
     : !shareUid() ? 'เข้าสู่ระบบด้วย Google จากหน้าตั้งค่าบัญชีก่อนสร้างลิงก์'
     : !shareTerm?.subjects.length ? 'เพิ่มรายวิชาก่อนสร้างลิงก์' : '';
@@ -2982,7 +3019,7 @@ const renderShareRecent = () => {
   ).join('');
 };
 document.getElementById('btn-share').addEventListener('click', () => {
-  shareTerm = getTerm();
+  shareTerm = populateReportTermSelect(shareTermSelect);
   shareHide.checked = true;
   shareLinkInput.value = '';
   shareResult.hidden = true;
@@ -2991,6 +3028,14 @@ document.getElementById('btn-share').addEventListener('click', () => {
   openModal('share-modal');
   updateShareAvailability();
   renderShareRecent();
+});
+shareTermSelect.addEventListener('change', () => {
+  shareTerm = selectedReportTerm(shareTermSelect);
+  shareLinkInput.value = '';
+  shareResult.hidden = true;
+  shareFeedback.textContent = '';
+  updateSharePreview();
+  updateShareAvailability();
 });
 shareHide.addEventListener('change', () => {
   updateSharePreview();

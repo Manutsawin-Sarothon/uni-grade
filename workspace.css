@@ -48,6 +48,9 @@
 .apple-dock .dock-item,
 .apple-dock .dock-item.dock-primary { border-radius: 10px; font-family: inherit; }
 .apple-dock .dock-item:focus-visible { outline-offset: -3px; }
+@media (hover: hover) and (pointer: fine) {
+  #main-app .apple-dock .dock-item:is(:hover, :focus-visible) { border-radius: 999px; }
+}
 .top-bar-container, .top-bar-container.scrolled {
   margin-left: var(--workspace-rail);
   padding: 10px var(--workspace-gutter) 0;
@@ -63,7 +66,6 @@
   padding: 0;
 }
 .profile-name { display: block; }
-.term-btn { min-height: 44px; }
 .sync-badge { white-space: normal; }
 .main-wrap {
   margin-left: var(--workspace-rail);

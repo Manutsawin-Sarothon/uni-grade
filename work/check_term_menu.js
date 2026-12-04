@@ -21,21 +21,15 @@ const path = require('path');
     });
     await page.reload();
     await page.locator('#btn-login-guest').click();
-    await page.locator('#term-trigger').click();
-    await page.waitForTimeout(150);
-    console.log(name, 'open', await page.locator('#term-list').isVisible(), 'expanded', await page.locator('#term-trigger').getAttribute('aria-expanded'));
-    console.log(name, 'menu bounds', await page.locator('#term-list').boundingBox(), 'active', await page.locator('.term-item[aria-current="true"]').innerText());
-    await page.locator('.term-menu-close').focus();
-    await page.keyboard.press('Shift+Tab');
-    console.log(name, 'focus wrap to last', await page.locator('.term-item').last().evaluate(el => el === document.activeElement));
-    await page.keyboard.press('Tab');
-    console.log(name, 'focus wrap to close', await page.locator('.term-menu-close').evaluate(el => el === document.activeElement));
-    await page.screenshot({ path: path.resolve(__dirname, `term-menu-${name}.png`), fullPage: false });
-    await page.keyboard.press('Escape');
-    console.log(name, 'escape closed', !(await page.locator('#term-list').isVisible()));
-    await page.locator('#term-trigger').click();
-    await page.locator('.term-item[data-id="2"]').click();
-    console.log(name, 'selected', await page.locator('#term-label').innerText(), 'closed', !(await page.locator('#term-list').isVisible()), 'overflow', await page.evaluate(() => document.documentElement.scrollWidth - innerWidth));
+    const selector = page.locator('#term-select');
+    console.log(name, 'native selector', await selector.evaluate(el => ({
+      tag: el.tagName,
+      options: [...el.options].map(option => ({ value: option.value, label: option.textContent })),
+      bounds: el.getBoundingClientRect().toJSON()
+    })));
+    await selector.selectOption('2');
+    console.log(name, 'selected', await selector.inputValue(), 'description', await page.locator('#page-description').innerText(), 'overflow', await page.evaluate(() => document.documentElement.scrollWidth - innerWidth));
+    await page.screenshot({ path: path.resolve(__dirname, `term-select-${name}.png`), fullPage: false });
     await page.close();
   }
   console.log('errors', errors);

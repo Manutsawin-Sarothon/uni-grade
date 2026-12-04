@@ -6,13 +6,13 @@
   #top-nav .top-bar { gap: 8px; padding: 6px 0 8px; }
   .top-bar-left { flex: 1; min-width: 0; }
   .top-bar-left .user-info { min-width: 0; }
-  .top-bar-left :is(.profile-name, .profile-email), #term-label {
+  .top-bar-left :is(.profile-name, .profile-email) {
     display: block;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  #term-trigger { min-height: 44px; max-width: min(34vw, 150px); }
+  #term-select { min-height: 46px; max-width: min(34vw, 150px); }
   .main-wrap {
     min-height: 0;
     padding: 15px max(14px, env(safe-area-inset-right)) calc(80px + env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
