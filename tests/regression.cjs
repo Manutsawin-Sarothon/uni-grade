@@ -1,0 +1,107 @@
+const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
+const path=require('path');const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
+const src=html.includes('<script type="module">')?html.match(/<script type="module">([\s\S]*?)<\/script>/)[1]:fs.readFileSync(path.join(__dirname,'../app.js'),'utf8');
+const mem=new Map(),elements=new Map();let server=null,listener,writes=0,confirmCallback;const timers=[];
+const ctx=vm.createContext({console,TextEncoder,Blob,URL,Date,JSON,Number,Set,Map,WeakMap,Uint8Array,document:{getElementById(id){if(!elements.has(id))elements.set(id,{hidden:false,addEventListener(){},style:{},setAttribute(){}});return elements.get(id)},documentElement:{setAttribute(){}},createElement(){return {click(){}}}},window:{addEventListener(){}},localStorage:{getItem:k=>mem.get(k)??null,setItem:(k,v)=>mem.set(k,v),removeItem:k=>mem.delete(k)},setTimeout:fn=>{timers.push(fn);return timers.length},clearTimeout(){},toast(){},setSyncStatus(){},renderApp(){},renderProfile(){},switchView(){},showConfirm:(a,b,c,cb)=>confirmCallback=cb,doc:()=>({path:'test-user'}),onSnapshot:(ref,fn)=>{listener=fn;return ()=>{}},runTransaction:async(db,fn)=>fn({get:async()=>({exists:()=>!!server,data:()=>server}),set:(ref,data)=>{server=data;writes++}})});
+const run=x=>vm.runInContext(x,ctx);let tests=0;const check=(name,fn)=>{fn();tests++;console.log('PASS',name)};
+run(fs.readFileSync(path.join(__dirname,'../buu-calendar.js'),'utf8').replace(/export /g,''));
+run(fs.readFileSync(path.join(__dirname,'../buu-sync.js'),'utf8').split('export function normalizeRegSync')[1].split('export function applyRegUpdate')[0].replace(/^/, 'function normalizeRegSync'));
+run(`const appId='test';let auth={currentUser:{}},db={},userId='user-a',syncTimer,unsubSnapshot,currentTermId=1,currentSubjId=null,currentView='dashboard',subjectDraft=null,isAppStarted=false;let appData;`);
+run(src.slice(src.indexOf('const GP ='),src.indexOf('const UI_ICONS =')));
+run(`const getBoundaries=s=>s?.customBoundaries||DEFAULT_BOUNDARY;`);
+run(src.slice(src.indexOf('let lastGeneratedId'),src.indexOf('// ─── UI Component helpers')));
+run(src.slice(src.indexOf('let _calcCache ='),src.indexOf('// ─── SWIPE TO GO BACK')));
+run(src.slice(src.indexOf('const parseCSV ='),src.indexOf("document.getElementById('csv-upload')?.addEventListener")));
+run(src.slice(src.indexOf('let storageWarningShown'),src.indexOf('// ─── AUTHENTICATION & APP FLOW')));
+run(`appData=emptyAppData();`);
+run(src.slice(src.indexOf('const regTermKey ='),src.indexOf('const termDescription =')));
+check('GPA trend orders dated terms from oldest to newest without moving undated terms',()=>{
+  assert.equal(run(`(()=>{
+    const terms = [
+      {id:1,name:'ภาคเรียนที่ 2 · ปีการศึกษา 2569'},
+      {id:2,name:'เทอมที่กำหนดเอง'},
+      {id:3,regTermKey:'3/2568',name:'ฤดูร้อน'},
+      {id:4,name:'ภาคเรียน 1 / 2569'}
+    ];
+    return chronologicalTerms(terms).map(term=>term.id).join(',')+' / '+terms.map(term=>term.id).join(',');
+  })()`),'3,2,4,1 / 1,2,3,4');
+});
+run(src.slice(src.indexOf('const UI_ICONS ='),src.indexOf('// Settings is authored')));
+run(src.slice(src.indexOf('const EMPTY_ICONS ='),src.indexOf('// Reusable Chart.js tooltip config')));
+run(src.slice(src.indexOf('const termDescription ='),src.indexOf('const renderApp =')));
+run(src.slice(src.indexOf('const renderTargetView ='),src.indexOf('const targetEditInput =')));
+check('GPA target page renders with and without pending courses',()=>{
+  assert.match(run(`renderTargetView();document.getElementById('target-summary-box').innerHTML`),/3\.00/);
+  assert.match(elements.get('target-list-container').innerHTML,/ยังไม่มีวิชาเรียน/);
+  assert.match(run(`(()=>{
+    const term = getTerm();
+    term.subjects = [normalizeSubject({id:20,name:'วิชาทดสอบ',credits:3,categories:[]})];
+    try {
+      renderTargetView();
+      return document.getElementById('target-list-container').innerHTML;
+    } finally {
+      term.subjects = [];
+    }
+  })()`),/วิชาทดสอบ/);
+  assert.match(elements.get('page-description').textContent,/เหลือประเมิน 3 หน่วยกิต/);
+});
+check('custom boundaries survive load',()=>assert.equal(run(`(()=>{const s=normalizeSubject({id:1,credits:3,customBoundaries:{...DEFAULT_BOUNDARY,A:90,'B+':85},categories:[]});return scoreToGrade(85,s).letter;})()`),'B+'));
+check('remote replacement does not reuse stale cache',()=>assert.equal(run(`(()=>{const a={id:1,categories:[{items:[{score:85,maxScore:100,weight:100,locked:true}]}]};calcSubject(a);const b=JSON.parse(JSON.stringify(a));b.categories[0].items[0].score=60;return calcSubject(b).score;})()`),60));
+check('unfinished course excluded from final GPA',()=>assert.equal(run(`calcTermGPA({id:9,subjects:[{id:2,credits:3,categories:[{items:[{score:100,maxScore:100,weight:20,locked:true},{score:'',maxScore:100,weight:80,locked:true}]}]}]}).gpa`),null));
+check('weighted completed GPA 3.75',()=>assert.equal(run(`calcTermGPA({id:8,subjects:[{id:3,credits:3,quickMode:true,quickGrade:'A'},{id:4,credits:1,quickMode:true,quickGrade:'B'}]}).gpa`),3.75));
+check('F-only term remains 0.00',()=>assert.equal(run(`calcTermGPA({id:7,subjects:[{id:5,credits:3,quickMode:true,quickGrade:'F'}]}).gpa`),0));
+check('withdrawn course not finalized',()=>assert.equal(run(`isFinalized({quickMode:true,quickGrade:'W'})`),false));
+check('special REG grades excluded from GPA',()=>assert.equal(run(`calcTermGPA({id:45,subjects:[{id:46,credits:3,quickMode:true,quickGrade:'S'},{id:47,credits:3,quickMode:true,quickGrade:'A'}]}).gpa`),4));
+check('special REG grade remains visible',()=>assert.equal(run(`scoreToGrade(null,{quickMode:true,quickGrade:'I'}).letter`),'I'));
+check('REG metadata survives normalization',()=>assert.equal(run(`normalizeAppData({terms:[{id:1,regTermKey:'1/2569',regAccountKey:'a'.repeat(64),subjects:[{id:2,regCode:'88810065',quickMode:true,quickGrade:'S'}]}]}).terms[0].subjects[0].regCode`),'88810065'));
+check('zero GPA target preserved',()=>assert.equal(run(`normalizeAppData({terms:[],gpaTarget:0}).gpaTarget`),0));
+check('malformed subject rejected',()=>assert.throws(()=>run(`normalizeAppData({terms:[{id:1,subjects:[null]}]})`)));
+check('duplicate IDs remapped',()=>assert.equal(run(`(()=>{const d=normalizeAppData({terms:[{id:1,subjects:[{id:2},{id:2}]}]});return d.terms[0].subjects[0].id!==d.terms[0].subjects[1].id;})()`),true));
+check('import score clamped to maximum',()=>assert.equal(run(`normalizeSubject({id:1,categories:[{id:1,items:[{id:2,score:200,maxScore:100,weight:100}]}]}).categories[0].items[0].score`),100));
+check('CSV supports quoted commas/newlines/escaped quotes',()=>assert.equal(run(`csvSubjects('subject,credits,grade\\n"Coding, part 1",3,A\\n"A ""quote""\\nnext",1,B').subjects[1].name`),'A "quote"\nnext'));
+check('CSV preserves zero credit',()=>assert.equal(run(`csvSubjects('subject,credits,grade\\nTest,0,A').subjects[0].credits`),0));
+check('CSV rejects invalid grades and credits',()=>assert.equal(run(`csvSubjects('Test,-3,A\\nOther,3,Z').errors.length`),2));
+check('CSV rejects unclosed quotes',()=>assert.throws(()=>run(`parseCSV('"unclosed')`)));
+const map=src.match(/const mapGPtoLetter = (.*);/)[1];run('const mapGPtoLetter='+map+';');
+check('required 3.20 rounds up to B+',()=>assert.equal(run('mapGPtoLetter(3.2)'),'B+'));
+check('storage keys separate guest and accounts',()=>{run(`storageSet('guest_mode','true')`);assert.equal(run('dataKey()'),'st_data:guest');run(`storageSet('guest_mode','false')`);assert.equal(run('dataKey()'),'st_data:user:user-a');});
+(async()=>{
+ run(`dataOwner=dataKey();remotePayload=null;localDirty=true;`);assert.equal(await run('flushSync()'),true);check('transaction writes first revision',()=>assert.equal(writes,1));
+ const before=JSON.stringify(server);server={payload:JSON.stringify({terms:[{id:1,name:'Remote',subjects:[]}],gpaTarget:3})};
+ run(`appData.gpaTarget=3.5;localDirty=true;`);await run('flushSync()');check('stale client cannot overwrite newer remote data',()=>{assert.equal(writes,1);assert.notEqual(JSON.stringify(server),before);assert.equal(run('localDirty'),true);});
+ check('cloud snapshot clears calculation cache',()=>assert(src.includes('applyData(next)')));
+ check('PIN v2 cleared on logout',()=>assert(src.includes("storageRemove('app_pin_v2')")));
+ check('sync guard rejects oversized documents',()=>assert.equal(run(`syncSizeOK('x'.repeat(900000))`),false));
+ check('legacy account data is not migrated into Guest',()=>{
+   run(`storageSet('st_data',JSON.stringify({terms:[{id:1,name:'Private legacy',subjects:[]}]}));storageSet('guest_mode','true');dataOwner=null;`);
+   run('loadData()');assert.notEqual(run('getTerm().name'),'Private legacy');assert(run("storageGet('st_data:legacy-recovery')"));
+ });
+ check('different accounts have different storage keys',()=>{
+   run("storageSet('guest_mode','false');userId='user-b'");assert.equal(run('dataKey()'),'st_data:user:user-b');
+ });
+ check('guest never requires a Firebase user',()=>{
+   const fn=src.slice(src.indexOf('const handleAuthUser ='),src.indexOf("const restoreAppSession ="));
+   run("const checkPinAndStart=()=>{};const showLoginView=()=>{throw new Error('guest forced to login')};const showLoginButtons=()=>{};storageSet('guest_mode','true');isAppStarted=true;");
+   run(fn);run('handleAuthUser(null)');assert.equal(run('isAppStarted'),true);
+ });
+ check('remote updates preserve the open subject draft and its original term',()=>{
+   assert.equal(run(`(()=>{
+     currentTermId=41;currentSubjId=42;currentView='subject';
+     subjectDraft={id:42,termId:41,name:'Draft in progress'};
+     applyData({currentTermId:50,terms:[{id:41,name:'Term one',subjects:[]},{id:50,name:'Term two',subjects:[]}]});
+     const preserved=isDraftSubject() && currentTermId===41 && currentView==='subject' && getSubject().name==='Draft in progress';
+     subjectDraft=null;currentSubjId=null;currentView='dashboard';
+     return preserved;
+   })()`),true);
+ });
+ check('a rejected local draft save does not queue a cloud write',()=>{
+   assert.equal(run(`(()=>{
+     const impl=localStorage.setItem;
+     localStorage.setItem=()=>{throw new Error('QuotaExceededError')};
+     try { localDirty=false;return saveData({requireLocal:true})===false && !localDirty; }
+     finally { localStorage.setItem=impl; }
+   })()`),true);
+ });
+ check('storage failure is handled',()=>{run(`localStorage.setItem=()=>{throw new Error('QuotaExceededError')}`);assert.equal(run(`storageSet('test','x')`),false);});
+ console.log(`${tests} checks passed`);
+})().catch(e=>{console.error(e);process.exit(1)});

@@ -1,0 +1,3727 @@
+import { SHARE_ID, SHARE_COLLECTION, SHARE_LIFETIME_MS, createGradeShareId, normalizeGradeReport } from './grade-share.js';
+import { buildCoachContext } from './ai-context.js';
+import { createAiHistoryEntry, normalizeAiHistory, addAiHistoryEntry, createAiHistoryStore } from './ai-history.js?v=2';
+import { collectCalendarEvents, buildCalendarIcs } from './calendar-export.js';
+import { normalizeRegSync, applyRegUpdate } from './buu-sync.js';
+import { normalizeCalendar, upcomingCalendar } from './buu-calendar.js';
+import { mergeBuuTerms } from './buu-import.js';
+
+let auth, db, userId;
+let signInWithCustomToken, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut;
+let doc, setDoc, onSnapshot, runTransaction, getDocFromServer, deleteDoc, serverTimestamp;
+let firebaseLoad;
+let firebaseLoadCount = 0;
+
+const loadFirebase = () => {
+  if (auth) return Promise.resolve(true);
+  if (firebaseLoad) return firebaseLoad;
+  const sdkUrl = new URL('./vendor/firebase-11.6.1.js', import.meta.url);
+  if (firebaseLoadCount++) sdkUrl.searchParams.set('retry', String(firebaseLoadCount));
+  firebaseLoad = import(sdkUrl.href).then(sdk => {
+    const config = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {
+      apiKey: "AIzaSyC_UFiaMTcZIIjdy1Iyy9z1Qk03Q7a4ix4",
+      authDomain: "ude-63c04.firebaseapp.com",
+      projectId: "ude-63c04"
+    };
+    const app = sdk.initializeApp(config);
+    const nextAuth = sdk.getAuth(app);
+    const nextDb = sdk.getFirestore(app);
+    ({signInWithCustomToken, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut,
+      doc, setDoc, onSnapshot, runTransaction, getDocFromServer, deleteDoc, serverTimestamp} = sdk);
+    auth = nextAuth;
+    db = nextDb;
+    return true;
+  }).catch(() => false).finally(() => { firebaseLoad = null; });
+  return firebaseLoad;
+};
+await loadFirebase();
+
+const externalLibraryPromises = new Map();
+const loadExternalLibrary = (name, src, globalName, integrity) => {
+  if (window[globalName]) return Promise.resolve(window[globalName]);
+  if (externalLibraryPromises.has(name)) return externalLibraryPromises.get(name);
+  const promise = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = src;
+    script.crossOrigin = 'anonymous';
+    script.integrity = integrity;
+    script.onload = () => window[globalName] ? resolve(window[globalName]) : reject(new Error(`${name} unavailable`));
+    script.onerror = () => reject(new Error(`โหลด ${name} ไม่สำเร็จ`));
+    document.head.appendChild(script);
+  }).catch(error => { externalLibraryPromises.delete(name); throw error; });
+  externalLibraryPromises.set(name, promise);
+  return promise;
+};
+const FEATURE_LIBRARIES = {
+  sortable: () => loadExternalLibrary('Sortable', 'https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.0/Sortable.min.js', 'Sortable', 'sha384-eeLEhtwdMwD3X9y+8P3Cn7Idl/M+w8H4uZqkgD/2eJVkWIN1yKzEj6XegJ9dL3q0'),
+  html2pdf: () => loadExternalLibrary('html2pdf', 'https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js', 'html2pdf', 'sha384-Yv5O+t3uE3hunW8uyrbpPW3iw6/5/Y7HitWJBLgqfMoA36NogMmy+8wWZMpn3HWc'),
+};
+
+// Chart.js renders on canvas, so it needs explicit typography settings.
+if (window.Chart) Chart.defaults.font.family = 'Noto Sans Thai';
+
+const GP = { 'A':4.0, 'B+':3.5, 'B':3.0, 'C+':2.5, 'C':2.0, 'D+':1.5, 'D':1.0, 'F':0.0, 'W':null };
+const DEFAULT_BOUNDARY = { 'A':80, 'B+':75, 'B':70, 'C+':65, 'C':60, 'D+':55, 'D':50, 'F':0 };
+const GRADES = ['A', 'B+', 'B', 'C+', 'C', 'D+', 'D', 'F'];
+const GRADE_COLORS = {'A':'var(--green)','B+':'#34c759','B':'var(--accent)','C+':'#5ac8fa','C':'var(--orange)','D+':'#ffcc00','D':'#ff3b30','F':'var(--red)','W':'var(--ink3)'};
+const UI_ICONS = {
+  book: '<svg class="ui-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 7v13m0-13c-2-2-5-2-9-1v13c4-1 7-1 9 1 2-2 5-2 9-1V6c-4-1-7-1-9 1Z"/></svg>',
+  check: '<svg class="ui-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>',
+  calendar: '<svg class="ui-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4m8-4v4M3 10h18"/></svg>',
+  chevron: '<svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>',
+  plus: '<svg class="ui-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  sync: '<svg class="ui-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7a8 8 0 0 0-14-1L3 9m0-5v5h5m-4 8a8 8 0 0 0 14 1l3-3m0 5v-5h-5"/></svg>',
+  arrowUpRight: '<svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>',
+  close: '<svg class="ui-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>',
+  moreVertical: '<svg class="ui-icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg>'
+};
+
+// Settings is authored near the modal markup but behaves as a regular app page.
+document.getElementById('main-wrap')?.appendChild(document.getElementById('view-settings'));
+
+// Helper for dynamic boundaries
+const getBoundaries = (s) => (s && s.customBoundaries) ? s.customBoundaries : DEFAULT_BOUNDARY;
+
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'unigrade-app-dock';
+
+let appData = {
+  terms: [{ id: 1, name: 'เทอม 1', subjects: [] }], currentTermId: 1, userProfilePic: null, gpaTarget: 3.0
+};
+let currentTermId = 1, currentSubjId = null, currentView = 'dashboard', subjectDraft = null;
+let syncTimer = null, chartInstances = {};
+// Refresh canvas text after the app font finishes loading.
+document.fonts.ready.then(() => {
+  Object.values(chartInstances).forEach(chart => {
+    if (chart && typeof chart.update === 'function') chart.update('none');
+  });
+});
+let selectedFinalTarget = null, unsubSnapshot = null;
+window.prevView = 'dashboard'; 
+let hasAppInitialized = false;
+let isAppStarted = false; // Flag to prevent multiple welcome screens
+
+// UI States
+
+let lastGeneratedId = 0;
+const generateId = () => (lastGeneratedId = Math.max(Date.now() * 1000, lastGeneratedId + 1));
+const getTerm = () => appData.terms.find(t => t.id === currentTermId) || appData.terms[0];
+const getSubjects = () => getTerm()?.subjects || [];
+const getSubject = () => (subjectDraft && subjectDraft.id === currentSubjId) ? subjectDraft : getSubjects().find(s => s.id === currentSubjId);
+const isDraftSubject = () => !!subjectDraft && subjectDraft.id === currentSubjId;
+const safeText = (value, max = 120) => String(value ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, max);
+const escapeHTML = (value) => String(value ?? '').replace(/[&<>'"]/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[char]));
+const safeNumber = (value, min = 0, max = 100) => Math.min(max, Math.max(min, Number.isFinite(Number(value)) ? Number(value) : min));
+const validBoundaries = value => {
+  if (!value || GRADES.some(g => !Number.isFinite(Number(value[g])) || Number(value[g]) < 0 || Number(value[g]) > 100)) return null;
+  const result = Object.fromEntries(GRADES.map(g => [g, Number(value[g])]));
+  return GRADES.every((g, i) => i === 0 || result[GRADES[i-1]] > result[g]) && result.F === 0 ? result : null;
+};
+const normalizeSubject = (subject = {}, ids = new Set()) => {
+  if (!subject || typeof subject !== 'object' || Array.isArray(subject)) throw new Error('รูปแบบรายวิชาไม่ถูกต้อง');
+  const takeId = value => { let id = Number(value); if (!Number.isSafeInteger(id) || id <= 0 || ids.has(id)) { do { id = generateId(); } while(ids.has(id)); } ids.add(id); return id; };
+  if(Array.isArray(subject.categories)&&subject.categories.length>12)throw new Error('หมวดคะแนนเกิน 12 หมวด');
+  const boundaries = validBoundaries(subject.customBoundaries);
+  if(subject.customBoundaries&&!boundaries)throw new Error('เกณฑ์ตัดเกรดไม่ถูกต้อง');
+  return {
+    id: takeId(subject.id), name: safeText(subject.name || 'ยังไม่ตั้งชื่อวิชา', 120),
+    credits: safeNumber(subject.credits, 0, 20), note: safeText(subject.note, 2000),
+    quickMode: !!subject.quickMode, quickGrade: [...GRADES, 'W', 'S', 'U', 'I', 'P', 'NP', 'AU', 'IP', 'V', 'T'].includes(subject.quickGrade) ? subject.quickGrade : null,
+    regCode: /^\d{6,12}$/.test(subject.regCode || '') ? subject.regCode : '', regStatus: ['pending','hidden','published'].includes(subject.regStatus) ? subject.regStatus : '',
+    ...(boundaries ? { customBoundaries: boundaries } : {}),
+    categories: Array.isArray(subject.categories) ? subject.categories.map(category => {
+      if (!category || !Array.isArray(category.items)) throw new Error('รูปแบบหมวดคะแนนไม่ถูกต้อง');
+      if (category.items.length > 100) throw new Error('หมวดคะแนนเกิน 100 รายการ');
+      return { id:takeId(category.id), type:['assignment','midterm','final'].includes(category.type) ? category.type : 'assignment', name:safeText(category.name,80),
+        items: category.items.map(item => {
+          if (!item || typeof item !== 'object') throw new Error('รูปแบบคะแนนไม่ถูกต้อง');
+          const maxScore = safeNumber(item.maxScore ?? 100, .01, 100000);
+          return { id:takeId(item.id), name:safeText(item.name,120), score:item.score === '' || item.score == null ? '' : safeNumber(item.score,0,maxScore), maxScore,
+            weight:safeNumber(item.weight,0,100), locked:!!item.locked, deadline:/^\d{4}-\d{2}-\d{2}$/.test(item.deadline || '') ? item.deadline : '' };
+        }) };
+    }) : []
+  };
+};
+const normalizeAppData = data => {
+  if (!data || !Array.isArray(data.terms) || data.terms.length > 50) throw new Error('รูปแบบเทอมหรือจำนวนเทอมไม่ถูกต้อง');
+  const ids = new Set();
+  const terms = data.terms.map(term => {
+    if (!term || !Array.isArray(term.subjects) || term.subjects.length > 500) throw new Error('รูปแบบเทอมหรือจำนวนวิชาไม่ถูกต้อง');
+    let id = Number(term.id); if (!Number.isSafeInteger(id) || id <= 0 || ids.has(id)) {do{id=generateId();}while(ids.has(id));} ids.add(id);
+    return {id, name:safeText(term.name || 'เทอม',80), regTermKey:/^\d+\/\d{4}$/.test(term.regTermKey || '') ? term.regTermKey : '', regAccountKey:/^[a-f0-9]{64}$/.test(term.regAccountKey || '') ? term.regAccountKey : '', subjects:term.subjects.map(subject => normalizeSubject(subject,ids))};
+  });
+  if (!terms.length) terms.push({id:generateId(),name:'เทอม 1',subjects:[]});
+  return { schemaVersion:2, regSync:normalizeRegSync(data.regSync), calendar:normalizeCalendar(data.calendar), terms, currentTermId:terms.some(t=>t.id===Number(data.currentTermId)) ? Number(data.currentTermId) : terms[0].id,
+    profileName: safeText(data.profileName || '',80),
+    userProfilePic:typeof data.userProfilePic === 'string' && /^data:image\/(png|jpeg|webp);base64,/i.test(data.userProfilePic) && data.userProfilePic.length <= 160000 ? data.userProfilePic : null,
+    gpaTarget:safeNumber(data.gpaTarget ?? 3,0,4) };
+};
+const emptyAppData = () => ({schemaVersion:2,terms:[{id:1,name:'เทอม 1',subjects:[]}],currentTermId:1,userProfilePic:null,gpaTarget:3});
+const isFinalized = s => {
+  if (s.quickMode) return Number.isFinite(GP[s.quickGrade]);
+  const items = (s.categories || []).flatMap(c=>c.items || []).filter(i=>Number(i.weight)>0);
+  return items.length > 0 && Math.abs(items.reduce((sum,i)=>sum+Number(i.weight),0)-100)<.01 && items.every(i=>i.locked && i.score !== '' && i.score != null);
+};
+
+// ─── UI Component helpers ───
+// Reusable stat mini-card (used in analytics grid)
+const statMiniCard = (colorKey, label, value, sub, extraContent = '') => `
+  <div class="stat-mini stat-mini-${colorKey}">
+    <div class="stat-mini-label stat-mini-label-${colorKey}">${label}</div>
+    <div class="grade-letter mono-stat mono-stat-32" style="color:var(--${colorKey})">${value}</div>
+    <div class="stat-sub-sm">${sub}</div>
+    ${extraContent}
+  </div>`;
+
+// SVG icon map for empty states and categories
+const EMPTY_ICONS = {
+  book:    `<svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>`,
+  target:  `<svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>`,
+  chart:   `<svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>`,
+  check:   `<svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+};
+
+// Reusable empty state block
+const emptyStateHTML = (iconKey, title, desc, ctaHTML = '') => `
+  <div class="empty-state">
+    <div class="empty-state-icon" style="color:var(--ink3);">${EMPTY_ICONS[iconKey] || EMPTY_ICONS.book}</div>
+    <div class="empty-state-title">${title}</div>
+    <div class="empty-state-desc">${desc}</div>
+    ${ctaHTML}
+  </div>`;
+
+// Reusable Chart.js tooltip config
+const chartTooltip = (isDark) => ({
+  backgroundColor: isDark ? 'rgba(25, 41, 65, .98)' : 'rgba(255, 255, 255, .98)',
+  titleColor: isDark ? '#edf3ff' : '#172b4d',
+  bodyColor: isDark ? '#c2cde0' : '#52627b',
+  borderColor: isDark ? '#334865' : '#dce4f1',
+  borderWidth: 1,
+  padding: 12,
+  cornerRadius: 9,
+  caretPadding: 8,
+  boxPadding: 5,
+  titleFont: { family: 'Noto Sans Thai', weight: '700' },
+  bodyFont: { family: 'Noto Sans Thai', weight: '500' }
+});
+
+// Reusable chart text color
+const chartTextColor = (isDark) => isDark ? 'rgba(255,255,255,0.7)' : 'rgba(0,0,0,0.6)';
+const chartCssColor = (name, fallback) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+const renderChartEmptyState = (canvas, message = null) => {
+  if (!canvas) return;
+  let empty = canvas.parentElement?.querySelector(':scope > .chart-empty-state');
+  canvas.hidden = !!message;
+  if (!message) { empty?.remove(); return; }
+  if (!empty) { empty = document.createElement('p'); empty.className = 'dashboard-empty chart-empty-state'; canvas.insertAdjacentElement('afterend', empty); }
+  empty.textContent = message;
+};
+
+let toastTimer, toastExitTimer;
+window.toast = (msg, isErr = false, type = 'default') => {
+  const container = document.getElementById('toast-container');
+  if (!container) return;
+  clearTimeout(toastTimer);
+  clearTimeout(toastExitTimer);
+  const key = JSON.stringify([String(msg), !!isErr, type]);
+  const prior = container.firstElementChild;
+  const same = prior?.dataset.key === key;
+  const t = same ? prior : document.createElement('div');
+  t.className = isErr ? 'toast toast-error' : 'toast';
+  t.dataset.key = key;
+  const SVG_ICONS = {
+    default: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+    error:   `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
+    celebrate:`<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
+    perfect: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="6"/><path d="M15.477 12.89L17 22l-5-3-5 3 1.523-9.11"/></svg>`,
+    upgrade: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 11 12 6 7 11"/><polyline points="17 18 12 13 7 18"/></svg>`
+  };
+  const icon = isErr ? SVG_ICONS.error : (SVG_ICONS[type] || SVG_ICONS.default);
+  const iconWrap = document.createElement('span');
+  iconWrap.style.cssText = 'display:flex;align-items:center;flex-shrink:0';
+  iconWrap.innerHTML = icon;
+  const message = document.createElement('span');
+  message.textContent = String(msg);
+  iconWrap.setAttribute('aria-hidden', 'true');
+  if (!same) t.append(iconWrap, message);
+  if (type === 'celebrate' || type === 'upgrade' || type === 'perfect') {
+    t.style.background = 'var(--green-light)';
+    t.style.borderColor = 'rgba(52,199,89,0.3)';
+    t.style.color = 'var(--green)';
+  }
+  if (!same) container.replaceChildren(t);
+  toastTimer = setTimeout(() => {
+    t.classList.add('toast-leaving');
+    toastExitTimer = setTimeout(() => t.remove(), 180);
+  }, isErr ? 4800 : 3200);
+};
+
+let activeModal = null;
+let modalReturnFocus = null;
+const modalStack = [];
+const modalDockMedia = matchMedia('(max-width: 900px)');
+const dockContainer = document.querySelector('.dock-container');
+const canUseModalDock = () => modalDockMedia.matches && !!activeModal?.classList.contains('detail-with-dock');
+const syncModalInteraction = () => {
+  const main = document.getElementById('main-app');
+  const hasModal = !!activeModal;
+  const dockAvailable = canUseModalDock();
+  for (const child of main.children) child.inert = hasModal && (!dockAvailable || child !== dockContainer);
+  document.getElementById('login-view').inert = hasModal;
+  activeModal?.querySelector('[role="dialog"]')?.setAttribute('aria-modal', String(!dockAvailable));
+};
+modalDockMedia.addEventListener?.('change', () => {
+  syncModalInteraction();
+  if (activeModal && document.activeElement === document.body) allowModalFocus(activeModal)[0]?.focus();
+});
+const allowModalFocus = modal => [...modal.querySelectorAll(focusableSelector)].filter(el => !el.hidden && el.getClientRects().length);
+const focusableSelector = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+window.openModal = (id) => {
+  const modal = document.getElementById(id);
+  if (!modal || activeModal === modal || modalStack.some(entry => entry.modal === modal)) return;
+  if (id === 'settings-gemini-history') {
+    document.getElementById('gemini-history-back').textContent = activeModal?.id === 'gemini-modal' ? 'คำแนะนำจากนวล' : 'ช่วยเหลือ';
+    renderGeminiLogs();
+  }
+  if (id === 'pwa-install-modal') {
+    installStatus.textContent = '';
+    refreshInstallState();
+  }
+  if (id === 'settings-data-page') {
+    const key = dataKey();
+    const available = !!(key && storageGet(key + ':recovery'));
+    document.getElementById('btn-recovery').disabled = !available;
+    document.getElementById('settings-recovery-detail').textContent = available
+      ? 'ดาวน์โหลดจุดกู้คืนก่อนหน้า' : 'ยังไม่มีจุดกู้คืนในเครื่องนี้';
+  }
+  if (activeModal) {
+    modalStack.push({ modal:activeModal, focus:modalReturnFocus, trigger:document.activeElement });
+    activeModal.inert = true;
+    activeModal.setAttribute('aria-hidden', 'true');
+    activeModal.hidden = true;
+  }
+  modalReturnFocus = document.activeElement;
+  activeModal = modal;
+  modal.hidden = false;
+  modal.inert = false;
+  modal.setAttribute('aria-hidden', 'false');
+  syncModalInteraction();
+  requestAnimationFrame(() => {
+    if (activeModal !== modal) return;
+    modal.classList.add('open');
+    modal.querySelector('.modal-box')?.scrollTo(0, 0);
+    (modal.querySelector('.pin-panel, [autofocus]') || allowModalFocus(modal)[0])?.focus({preventScroll:true});
+  });
+};
+window.closeModal = (id) => {
+  const modal = document.getElementById(id);
+  if (!modal) return;
+  if (id === 'buu-modal') resetBuuImport();
+  if (id === 'gemini-modal') cancelGeminiRequest();
+  modal.classList.remove('open');
+  modal.setAttribute('aria-hidden', 'true');
+  modal.inert = true;
+  modal.hidden = true;
+  if (activeModal !== modal) return;
+  const parent = modalStack.pop();
+  activeModal = parent?.modal || null;
+  if (parent) {
+    activeModal.hidden = false;
+    activeModal.inert = false;
+    activeModal.setAttribute('aria-hidden', 'false');
+    activeModal.classList.add('open');
+    syncModalInteraction();
+    (parent.trigger?.getClientRects().length ? parent.trigger : allowModalFocus(activeModal)[0])?.focus({preventScroll:true});
+    modalReturnFocus = parent.focus;
+  } else {
+    syncModalInteraction();
+    if (modalReturnFocus?.getClientRects().length) modalReturnFocus.focus({preventScroll:true});
+    modalReturnFocus = null;
+  }
+  if (id === 'settings-pin-setup') pinSetup.clear();
+  if (id === 'settings-pin-verify') {
+    pendingPinAction = null;
+    pinVerify.clear();
+  }
+};
+document.querySelectorAll('.modal-overlay').forEach(modal => { modal.hidden = true; modal.inert = true; modal.setAttribute('aria-hidden', 'true'); });
+document.addEventListener('keydown', event => {
+  if (!activeModal) return;
+  if (event.key === 'Escape') { event.preventDefault(); activeModal.id === 'onboarding-overlay' ? dismissOnboard() : closeModal(activeModal.id); return; }
+  if (event.key !== 'Tab') return;
+  const controls = canUseModalDock() ? [...allowModalFocus(dockContainer), ...allowModalFocus(activeModal)] : allowModalFocus(activeModal);
+  if (!controls.length) { event.preventDefault(); return; }
+  const first = controls[0], last = controls[controls.length - 1];
+  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+});
+
+// ─── Delight helpers ───
+const GRADE_ORDER = ['F', 'D', 'D+', 'C', 'C+', 'B', 'B+', 'A'];
+const gradeRank = g => GRADE_ORDER.indexOf(g);
+const prevGrades = {};
+
+const spawnConfetti = (count = 18) => {
+  const colors = ['var(--green)', 'var(--accent)', 'var(--orange)', 'var(--purple)', '#ffd60a'];
+  for (let i = 0; i < count; i++) {
+    const dot = document.createElement('div');
+    const size = 6 + Math.random() * 6;
+    dot.style.cssText = `position:fixed;pointer-events:none;z-index:9998;width:${size}px;height:${size}px;border-radius:${Math.random()>0.5?'50%':'2px'};background:${colors[Math.floor(Math.random()*colors.length)]};left:${25+Math.random()*50}vw;top:${15+Math.random()*35}vh;animation:confettiFall ${0.8+Math.random()*0.7}s ease-out ${Math.random()*0.4}s forwards;`;
+    document.body.appendChild(dot);
+    setTimeout(() => dot.remove(), 1600);
+  }
+};
+
+const checkGradeDelight = (subjectId, newGrade, oldGrade) => {
+  if (document.documentElement.classList.contains('hide-grades') || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (!oldGrade || oldGrade === newGrade || newGrade === 'W' || newGrade === '-') return;
+  if (newGrade === 'A') { spawnConfetti(28); toast('เกรด A! ยอดเยี่ยมมาก', false, 'celebrate'); }
+  else if (gradeRank(newGrade) > gradeRank(oldGrade)) { spawnConfetti(12); toast(`เกรดขึ้นเป็น ${newGrade}!`, false, 'upgrade'); }
+};
+
+const checkPerfectScore = (score, maxScore) => {
+  if (parseFloat(score) > 0 && parseFloat(score) >= parseFloat(maxScore)) toast('คะแนนเต็ม!', false, 'perfect');
+};
+
+// Console easter egg
+console.log('%c Unigrade', 'font-size:24px;font-weight:800;color:#5856d6;');
+console.log('%cสร้างด้วยความรักเพื่อนักศึกษาไทย', 'font-size:13px;color:#636366;');
+
+// The switcher stays attached to the trigger on wide screens and becomes a sheet on phones.
+const placeTermMenu = () => {
+  const trigger = document.getElementById('term-trigger');
+  const menu = document.getElementById('term-list');
+  if (!trigger || !menu.classList.contains('open')) return;
+  if (window.innerWidth <= 650) {
+    menu.style.left = '';
+    menu.style.top = '';
+    return;
+  }
+  const box = trigger.getBoundingClientRect();
+  const width = Math.min(340, window.innerWidth - 32);
+  menu.style.left = `${Math.max(16, Math.min(box.right - width, window.innerWidth - width - 16))}px`;
+  menu.style.top = `${Math.max(16, Math.min(box.bottom + 10, window.innerHeight - menu.offsetHeight - 16))}px`;
+};
+window.toggleTermDropdown = (force) => {
+  const menu = document.getElementById('term-list');
+  const overlay = document.getElementById('dropdown-overlay');
+  const trigger = document.getElementById('term-trigger');
+  const open = typeof force === 'boolean' ? force : !menu.classList.contains('open');
+  if (open) {
+    menu.hidden = false; menu.inert = false; menu.setAttribute('aria-hidden', 'false');
+    overlay.hidden = false; overlay.setAttribute('aria-hidden', 'false');
+  }
+  menu.classList.toggle('open', open);
+  overlay.classList.toggle('open', open);
+  trigger.classList.toggle('open', open);
+  trigger.setAttribute('aria-expanded', String(open));
+  document.body.classList.toggle('term-menu-open', open);
+  if (open) {
+    placeTermMenu();
+    (menu.querySelector('.term-item[aria-current="true"]') || menu.querySelector('.term-item'))?.focus();
+  } else {
+    menu.inert = true; menu.hidden = true; menu.setAttribute('aria-hidden', 'true');
+    overlay.hidden = true; overlay.setAttribute('aria-hidden', 'true');
+    menu.style.left = '';
+    menu.style.top = '';
+    trigger.focus({preventScroll:true});
+  }
+};
+window.addEventListener('resize', placeTermMenu);
+document.addEventListener('keydown', event => {
+  const menu = document.getElementById('term-list');
+  if (!menu.classList.contains('open')) return;
+  if (event.key === 'Escape') { event.preventDefault(); toggleTermDropdown(false); return; }
+  if (event.key === 'Tab') {
+    const controls = [...menu.querySelectorAll('button:not([disabled])')];
+    const first = controls[0], last = controls[controls.length - 1];
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    return;
+  }
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+  const items = [...menu.querySelectorAll('.term-item')];
+  const index = items.indexOf(document.activeElement);
+  const next = event.key === 'ArrowDown' ? (index + 1) % items.length : (index - 1 + items.length) % items.length;
+  if (items.length) { event.preventDefault(); items[next].focus(); }
+});
+
+// SVG icon presets for modals
+const MODAL_ICONS = {
+  warn:   { bg: 'var(--orange-light)', svg: `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="var(--orange)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>` },
+  delete: { bg: 'var(--red-light)',    svg: `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="var(--red)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>` },
+  edit:   { bg: 'var(--accent-light)', svg: `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>` },
+  add:    { bg: 'var(--green-light)',  svg: `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="var(--green)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>` },
+  lock:   { bg: 'var(--accent-light)', svg: `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>` },
+  unlock: { bg: 'var(--orange-light)', svg: `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="var(--orange)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>` },
+};
+const setModalIcon = (key) => {
+  const el = document.getElementById('cm-icon');
+  const preset = MODAL_ICONS[key] || MODAL_ICONS.warn;
+  el.style.background = preset.bg;
+  el.innerHTML = preset.svg;
+};
+
+window.showConfirm = (title, text, iconKey, callback) => {
+  document.getElementById('cm-title').textContent = title;
+  document.getElementById('cm-text').textContent = text;
+  setModalIcon(iconKey || 'warn');
+  document.getElementById('cm-input').style.display = 'none';
+  openModal('custom-modal');
+  
+  const btnConfirm = document.getElementById('cm-confirm');
+  const newConfirm = btnConfirm.cloneNode(true);
+  btnConfirm.parentNode.replaceChild(newConfirm, btnConfirm);
+  
+  newConfirm.onclick = () => { closeModal('custom-modal'); callback(); };
+  document.getElementById('cm-cancel').onclick = () => closeModal('custom-modal');
+};
+
+window.showPrompt = (title, text, iconKey, defaultValue, callback, inputType = 'text') => {
+  document.getElementById('cm-title').textContent = title;
+  document.getElementById('cm-text').textContent = text;
+  setModalIcon(iconKey || 'edit');
+  const inp = document.getElementById('cm-input');
+  inp.style.display = 'block'; 
+  inp.type = inputType;
+  inp.value = defaultValue || '';
+  openModal('custom-modal');
+  
+  const btnConfirm = document.getElementById('cm-confirm');
+  const newConfirm = btnConfirm.cloneNode(true);
+  btnConfirm.parentNode.replaceChild(newConfirm, btnConfirm);
+  
+  newConfirm.onclick = () => { closeModal('custom-modal'); callback(document.getElementById('cm-input').value); };
+  document.getElementById('cm-cancel').onclick = () => closeModal('custom-modal');
+};
+
+const setSyncStatus = (state, text) => {
+  const badge = document.getElementById('sync-badge'); const textEl = document.getElementById('sync-text');
+  if (badge && textEl) { badge.className = 'sync-badge ' + state; textEl.textContent = text; }
+  document.getElementById('settings-sync-summary').textContent = text;
+  document.getElementById('settings-account-status').textContent = text;
+};
+
+let storageWarningShown = false;
+const storageGet = key => { try { return localStorage.getItem(key); } catch { return null; } };
+const storageSet = (key,value) => {
+  try { localStorage.setItem(key,value); return true; }
+  catch { if(!storageWarningShown){storageWarningShown=true;setTimeout(()=>toast('บันทึกในเครื่องไม่ได้ กรุณาส่งออกไฟล์สำรองก่อนปิดแอป',true),0);} return false; }
+};
+const storageRemove = key => { try { localStorage.removeItem(key); } catch {} };
+const legacyWasGuest = storageGet('guest_mode') === 'true';
+const deviceTheme = window.matchMedia?.('(prefers-color-scheme: dark)');
+let themeChoice = ['light','dark'].includes(storageGet('st_theme')) ? storageGet('st_theme') : 'system';
+const applyTheme = () => {
+  document.documentElement.setAttribute('data-theme', themeChoice === 'system' ? (deviceTheme?.matches ? 'dark' : 'light') : themeChoice);
+};
+applyTheme();
+deviceTheme?.addEventListener('change', () => {
+  if (themeChoice === 'system') { applyTheme(); renderApp(); }
+});
+let authTransition = false, dataOwner = null, remotePayload, localDirty = false, writingPayload = null, syncConflict = false, syncGeneration = 0, syncInFlight = null;
+const dataKey = () => storageGet('guest_mode') === 'true' ? 'st_data:guest' : userId ? 'st_data:user:'+userId : null;
+const getDocRef = () => (!db || !userId || storageGet('guest_mode') === 'true') ? null : doc(db,'artifacts',appId,'users',userId,'data','appState');
+const downloadFile = (blob, name) => {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+};
+const fileDate = () => new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Bangkok'});
+const downloadBackup = (data = appData, prefix = 'UniGrade_Backup') =>
+  downloadFile(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}), `${prefix}_${fileDate()}.json`);
+const setLocalPending = value => { const key=dataKey();if(key)storageSet(key+':pending',value?'true':'false'); };
+const stopSync = () => { clearTimeout(syncTimer);syncTimer=null;syncGeneration++;if(unsubSnapshot){unsubSnapshot();unsubSnapshot=null;} remotePayload=undefined;writingPayload=null;syncConflict=false;const button=document.getElementById('btn-resolve-sync');if(button)button.hidden=true; };
+const applyData = data => {
+  const draftOpen = isDraftSubject();
+  appData = normalizeAppData(data);
+  currentTermId = draftOpen && appData.terms.some(term => term.id === subjectDraft.termId)
+    ? subjectDraft.termId : appData.currentTermId;
+  if (!draftOpen && currentSubjId && !getSubjects().some(subject => subject.id === currentSubjId)) {
+    currentSubjId = null;
+    if (currentView === 'subject') currentView = 'dashboard';
+  }
+  bustCache();
+};
+const syncSizeOK = payload => new TextEncoder().encode(payload).byteLength < 900000;
+let conflictRemote = null;
+const showSyncConflict = () => {
+  if(!conflictRemote)return;
+  showConfirm('พบข้อมูลต่างเวอร์ชัน','ใช้ข้อมูลล่าสุดจากอีกเครื่องหรือไม่? ก่อนแทนที่ แอปจะเก็บสำเนาข้อมูลในเครื่องให้ ข้อมูลที่ยังไม่ซิงก์จะไม่ถูกเขียนทับอัตโนมัติ','warn',()=>{
+    const key=dataKey();if(!key || !storageSet(key+':recovery',JSON.stringify(appData))){downloadBackup();return;}
+    applyData(conflictRemote);remotePayload=JSON.stringify(conflictRemote);localDirty=false;syncConflict=false;setLocalPending(false);storageSet(key,JSON.stringify(appData));renderApp();loadData();
+  });
+};
+const flagConflict = remote => {
+  syncConflict=true;conflictRemote=remote;setSyncStatus('error','ข้อมูลขัดแย้ง');
+  const button=document.getElementById('btn-resolve-sync');if(button)button.hidden=false;
+  document.getElementById('settings-conflict-action').hidden = false;
+};
+const flushSync = async () => {
+  clearTimeout(syncTimer);syncTimer=null;
+  if(syncInFlight){await syncInFlight;if(localDirty && !syncConflict)return flushSync();return !localDirty;}
+  const ref=getDocRef(), owner=userId, generation=syncGeneration, base=remotePayload;
+  if(!localDirty || !ref)return true;
+  if(base===undefined || syncConflict)return false;
+  const payload=JSON.stringify(appData);
+  if(!syncSizeOK(payload)){setSyncStatus('error','ข้อมูลมีขนาดใหญ่');toast('ข้อมูลเกินขนาดซิงก์ กรุณาส่งออกสำรองและลดข้อมูลก่อนลองใหม่',true);return false;}
+  writingPayload=payload;setSyncStatus('syncing','กำลังซิงก์');
+  syncInFlight=(async()=>{
+    try {
+      await runTransaction(db,async tx=>{
+        const snap=await tx.get(ref), latest=snap.exists()?snap.data().payload??null:null;
+        if(latest!==base && latest!==payload)throw Object.assign(new Error('conflict'),{code:'app/conflict'});
+        if(generation!==syncGeneration || userId!==owner)throw new Error('session changed');
+        tx.set(ref,{payload,updatedAt:Date.now(),schemaVersion:2});
+      });
+      if(generation!==syncGeneration)return false;
+      remotePayload=payload;const key=dataKey();if(key)storageSet(key+':base',payload);localDirty=JSON.stringify(appData)!==payload;setLocalPending(localDirty);
+      setSyncStatus(localDirty?'syncing':'synced',localDirty?'รอซิงก์':'ซิงก์แล้ว');return !localDirty;
+    } catch(e) {
+      if(generation!==syncGeneration)return false;
+      if(e.code==='app/conflict'){syncConflict=true;setSyncStatus('error','ข้อมูลขัดแย้ง');loadData();}
+      else setSyncStatus('error','ซิงก์ไม่ได้ · เก็บในเครื่อง');
+      return false;
+    } finally {if(generation===syncGeneration)writingPayload=null;syncInFlight=null;}
+  })();
+  const ok=await syncInFlight;
+  if(localDirty && !syncConflict && ok)syncTimer=setTimeout(flushSync,300);
+  return ok;
+};
+const saveData = ({ requireLocal = false } = {}) => {
+  bustCache();appData.currentTermId=currentTermId;
+  const key=dataKey(), payload=JSON.stringify(appData);
+  if(!key){setSyncStatus('error','ยังไม่ได้เลือกบัญชี');return false;}
+  const saved=storageSet(key,payload);
+  if (requireLocal && !saved) return false;
+  window.unsavedLocal=!saved;
+  if(storageGet('guest_mode')==='true'){setSyncStatus(saved?'synced':'error',saved?'เก็บในเครื่อง':'บันทึกไม่ได้');return saved;}
+  localDirty=true;setLocalPending(true);setSyncStatus('syncing','รอซิงก์');clearTimeout(syncTimer);syncTimer=setTimeout(flushSync,700);return saved;
+};
+const loadData = async () => {
+  const key=dataKey();if(!key)return;
+  if(dataOwner!==key){
+    stopSync();dataOwner=key;currentSubjId=null;subjectDraft=null;currentView='dashboard';applyData(emptyAppData());localDirty=storageGet(key+':pending')==='true';remotePayload=storageGet(key+':base');
+    const local=storageGet(key);
+    if(local){try{applyData(JSON.parse(local));}catch{toast('ข้อมูลในเครื่องอ่านไม่ได้ กรุณากู้คืนจากไฟล์สำรอง',true);}}
+  }
+  // Migrate only data explicitly stored in Guest mode. Never assign unknown legacy data to another account.
+  const legacy=storageGet('st_data');
+  if(legacy){
+    if(legacyWasGuest && storageGet('guest_mode')==='true' && !storageGet('st_data:legacy-quarantined') && !storageGet(key)){
+      try{applyData(JSON.parse(legacy));if(storageSet(key,JSON.stringify(appData)))storageRemove('st_data');}catch{toast('ข้อมูลรุ่นเก่าอ่านไม่ได้ กรุณาสำรองก่อนนำเข้าใหม่',true);}
+    } else if(storageSet('st_data:legacy-recovery',legacy)){storageSet('st_data:legacy-quarantined','true');storageRemove('st_data');}
+  }
+  if(storageGet('guest_mode')==='true'){setSyncStatus('synced','เก็บในเครื่อง');if(isAppStarted)renderApp();return;}
+  const ref=getDocRef();if(!ref)return;
+  if(unsubSnapshot)unsubSnapshot();const generation=syncGeneration,owner=userId;
+  setSyncStatus('syncing','กำลังโหลด');
+  unsubSnapshot=onSnapshot(ref,snap=>{
+    if(owner!==userId || generation!==syncGeneration)return;
+    if(snap.metadata.hasPendingWrites)return;
+    try{
+      const payload=snap.exists()?snap.data().payload??null:null;
+      const next=payload?normalizeAppData(JSON.parse(payload)):emptyAppData();
+      const previousBase=remotePayload;remotePayload=payload;
+      if(localDirty && payload!==JSON.stringify(appData) && payload!==writingPayload){
+        // Existing cloud data wins only after an explicit recovery choice.
+        if(payload!==null && payload!==previousBase){flagConflict(next);return;}
+      }
+      if(!localDirty){applyData(next);storageSet(key,JSON.stringify(appData));if(payload!==null)storageSet(key+':base',payload);}
+      if(payload===writingPayload && JSON.stringify(appData)===payload){localDirty=false;setLocalPending(false);}
+      if(localDirty){syncConflict=false;syncTimer=setTimeout(flushSync,0);}else setSyncStatus('synced','ซิงก์แล้ว');
+      if(isAppStarted && !isDraftSubject())switchView(currentView);renderProfile(auth?.currentUser);
+    }catch{setSyncStatus('error','ข้อมูลบนคลาวด์อ่านไม่ได้');toast('โหลดข้อมูลไม่สำเร็จ เก็บข้อมูลในเครื่องไว้แล้ว',true);}
+  },()=>{setSyncStatus('error','ออฟไลน์ · เก็บในเครื่อง');if(isAppStarted)renderApp();});
+};
+window.addEventListener('online',()=>{if(localDirty&&!syncConflict)flushSync();});
+window.addEventListener('pagehide',()=>{const key=dataKey();if(key&&localDirty)storageSet(key,JSON.stringify(appData));});
+window.addEventListener('beforeunload',event=>{if(localDirty||window.unsavedLocal){event.preventDefault();event.returnValue='';}});
+
+document.getElementById('btn-resolve-sync')?.addEventListener('click',showSyncConflict);
+document.getElementById('settings-conflict-action').addEventListener('click',showSyncConflict);
+document.getElementById('btn-sync-retry')?.addEventListener('click',()=>{if(syncConflict)showSyncConflict();else if(localDirty)flushSync();else toast('ไม่มีข้อมูลที่รอซิงก์');});
+// ─── AUTHENTICATION & APP FLOW ───
+const launchScreen = document.getElementById('launch-screen');
+const finishLaunch = () => {
+  if (launchScreen.hidden) return;
+  if (launchScreen.classList.contains('launch-error') || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    launchScreen.hidden = true;
+    return;
+  }
+  if (launchScreen.classList.contains('launch-leaving')) return;
+  document.getElementById('launch-status').textContent = 'พร้อมใช้งาน';
+  launchScreen.classList.add('launch-leaving');
+  setTimeout(() => { launchScreen.hidden = true; }, 520);
+};
+function showLaunchRecovery() {
+  if (isAppStarted) return;
+  document.getElementById('launch-status').textContent = 'เชื่อมต่อเพื่อตรวจสอบบัญชีไม่ได้';
+  document.getElementById('launch-actions').hidden = false;
+  launchScreen.classList.add('launch-error');
+}
+const showLoginView = () => {
+  launchScreen.hidden = true;
+  document.getElementById('login-view').hidden = false;
+  document.getElementById('main-app').style.display = 'none';
+  document.getElementById('pin-entry-view').style.display = 'none';
+};
+document.getElementById('launch-retry').addEventListener('click', () => location.reload());
+document.getElementById('launch-login').addEventListener('click', showLoginView);
+
+const triggerWelcomeAndStart = () => {
+  document.getElementById('login-view').hidden = true;
+  document.getElementById('pin-entry-view').style.display = 'none';
+  hasAppInitialized = true;
+  loadHideGradesSetting();
+  document.getElementById('main-app').style.display = 'flex';
+  renderApp();
+  if (location.hash) restoreRoute();
+  else history.replaceState(null, '', '#' + new URLSearchParams({view:'dashboard', term:String(currentTermId)}));
+  finishLaunch();
+  if (loginRegPending) {
+    loginRegPending = false;
+    window.openBuuImport();
+  }
+};
+
+const checkPinAndStart = () => {
+  if (!storageGet(PIN_KEY) && !storageGet('app_pin')) {
+    triggerWelcomeAndStart();
+    return;
+  }
+  document.getElementById('login-view').hidden = true;
+  document.getElementById('main-app').style.display = 'none';
+  document.getElementById('pin-entry-view').style.display = 'flex';
+  pinEntry.clear();
+  finishLaunch();
+  pinEntry.focus();
+};
+
+const handleAuthUser = user => {
+  if(authTransition)return;
+  const isGuest=storageGet('guest_mode')==='true';
+  if(isGuest){userId=null;loadData();renderProfile(null);if(!isAppStarted){isAppStarted=true;checkPinAndStart();}return;}
+  if(user && (!user.isAnonymous || isGuest)){
+    userId=user.uid;loadData();renderProfile(user);
+    if(!isAppStarted){isAppStarted=true;checkPinAndStart();}
+  }else{userId=null;isAppStarted=false;showLoginView();}
+};
+const restoreAppSession = () => {
+  const isGuest = storageGet('guest_mode') === 'true';
+  if (isGuest) handleAuthUser(null);
+  if (!auth) {
+    if (!isGuest) showLaunchRecovery();
+    return;
+  }
+  const bootTimer = setTimeout(showLaunchRecovery, 10000);
+  let initial = true;
+  onAuthStateChanged(auth, async user => {
+    const hasInjectedToken = initial && !isGuest && !user &&
+      typeof __initial_auth_token !== 'undefined' && __initial_auth_token;
+    initial = false;
+    if (hasInjectedToken) {
+      try {
+        const credential = await signInWithCustomToken(auth, __initial_auth_token);
+        clearTimeout(bootTimer);
+        handleAuthUser(credential.user);
+      } catch {
+        clearTimeout(bootTimer);
+        showLaunchRecovery();
+      }
+      return;
+    }
+    clearTimeout(bootTimer);
+    handleAuthUser(user);
+  }, () => {
+    clearTimeout(bootTimer);
+    showLaunchRecovery();
+  });
+};
+
+const getAuthErrorMessage = (error, fallback = 'เข้าสู่ระบบล้มเหลว กรุณาลองใหม่') => ({
+  'auth/popup-blocked': 'เบราว์เซอร์บล็อกหน้าต่างเข้าสู่ระบบ กรุณาอนุญาตป๊อปอัปแล้วลองใหม่',
+  'auth/popup-closed-by-user': 'ยกเลิกการเข้าสู่ระบบแล้ว',
+  'auth/unauthorized-domain': 'โดเมนนี้ยังไม่ได้รับอนุญาตให้เข้าสู่ระบบ',
+  'auth/operation-not-allowed': 'ยังไม่ได้เปิดใช้งาน Google Sign-In',
+  'auth/network-request-failed': 'เชื่อมต่อ Google ไม่สำเร็จ กรุณาตรวจอินเทอร์เน็ตแล้วลองใหม่',
+  'auth/web-storage-unsupported': 'เบราว์เซอร์นี้ปิดการจัดเก็บข้อมูลที่จำเป็นสำหรับการเข้าสู่ระบบ'
+})[error?.code] || fallback;
+
+const signInGoogle = async () => {
+  if (!navigator.onLine) { toast('เชื่อมต่ออินเทอร์เน็ตก่อนเข้าสู่ระบบ Google', true); return; }
+  if (authTransition) return;
+  if (!auth) {
+    authTransition = true;
+    toast('กำลังเตรียมการเข้าสู่ระบบ…');
+    const ready = await loadFirebase();
+    authTransition = false;
+    if (!ready) { toast('โหลดระบบเข้าสู่ระบบไม่สำเร็จ กรุณาลองอีกครั้ง', true); return; }
+    // Launch the popup on the next tap to retain the browser's user activation.
+    restoreAppSession();
+    toast('พร้อมแล้ว แตะเข้าสู่ระบบด้วย Google อีกครั้ง');
+    return;
+  }
+  authTransition=true;
+  try{
+    const provider=new GoogleAuthProvider();provider.setCustomParameters({prompt:'select_account'});
+    const result=await signInWithPopup(auth,provider);
+    stopSync();dataOwner=null;localDirty=false;storageSet('guest_mode','false');userId=result.user.uid;
+    applyData(emptyAppData());
+    if (activeModal?.id === 'settings-account-page') closeModal(activeModal.id);
+    authTransition=false;handleAuthUser(result.user);
+    toast('ข้อมูล Guest ยังคงเก็บแยกไว้ เลือกนำเข้าได้จากหน้าตั้งค่า');
+  }catch(e){authTransition=false;toast(getAuthErrorMessage(e),true);}
+};
+document.getElementById('btn-login-google')?.addEventListener('click',signInGoogle);
+document.getElementById('btn-sync-google')?.addEventListener('click',signInGoogle);
+let loginRegPending = false;
+const startGuest = (openReg = false) => {
+  if (authTransition || isAppStarted) return;
+  if (openReg && !navigator.onLine) { toast('เชื่อมต่ออินเทอร์เน็ตก่อนนำเข้าจาก BUU REG', true); return; }
+  loginRegPending = openReg;
+  stopSync();dataOwner=null;localDirty=false;storageSet('guest_mode','true');userId=null;loadData();renderProfile(null);
+  isAppStarted=true;
+  checkPinAndStart();
+};
+document.getElementById('btn-login-guest')?.addEventListener('click', () => startGuest());
+document.getElementById('btn-login-reg')?.addEventListener('click', () => startGuest(true));
+
+const doLogout = async () => {
+  if(localDirty && !await flushSync()){
+    showConfirm('ยังมีข้อมูลที่ไม่ซิงก์','ข้อมูลเก็บแยกไว้ในเครื่องแล้ว ต้องการออกจากระบบตอนนี้หรือไม่?','warn',()=>finishLogout());return;
+  }
+  await finishLogout();
+};
+const finishLogout = async () => {
+  if (activeModal?.id === 'settings-account-page') closeModal(activeModal.id);
+  await forgetRegAccount(false);
+  stopSync();authTransition=true;dataOwner=null;localDirty=false;syncConflict=false;applyData(emptyAppData());
+  pinEntry.clear();
+  storageRemove('guest_mode');storageRemove('app_pin');storageRemove('app_pin_v2');clearPinFailures();
+  userId=null;hasAppInitialized=false;isAppStarted=false;
+  if(auth){try{await signOut(auth);}catch{toast('ออกจากบัญชี Google ไม่สำเร็จ กรุณาลองใหม่',true);authTransition=false;handleAuthUser(auth.currentUser);return;}}
+  authTransition=false;showLoginView();
+};
+document.getElementById('btn-logout')?.addEventListener('click', () => {
+  showConfirm('ออกจากระบบ / เปลี่ยนบัญชี', 'ข้อมูลการเรียนในเครื่องจะยังอยู่ ต้องการออกจากระบบหรือไม่?', 'warn', doLogout);
+});
+
+const renderProfile = (user) => {
+  const isGuest = storageGet('guest_mode') === 'true';
+  if (isGuest) user = null;
+  const pic = appData.userProfilePic || user?.photoURL || "assets/nual-head.webp";
+  const displayName = appData.profileName || user?.displayName || '';
+  const name = displayName || 'ผู้ใช้งาน';
+  const email = (user && !user.isAnonymous) ? user.email : 'เก็บข้อมูลในเครื่อง';
+
+  
+  // Update Top Bar
+  document.getElementById('profile-img').src = pic;
+  document.getElementById('profile-name').textContent = name;
+  document.getElementById('profile-email').textContent = email;
+  
+  // Update Control Center
+  document.getElementById('modal-profile-img').src = pic;
+  document.getElementById('modal-profile-name').textContent = displayName || 'โปรไฟล์นิสิต';
+  document.getElementById('modal-profile-email').textContent = email;
+  document.getElementById('student-profile-preview').src = appData.userProfilePic || user?.photoURL || 'assets/nual-login-wave.webp';
+  const guestImport=document.getElementById('btn-import-guest');if(guestImport)guestImport.hidden=isGuest;
+  const syncSection = document.getElementById('local-sync-section');
+  if (syncSection) syncSection.style.display = isGuest ? 'block' : 'none';
+  document.getElementById('btn-sync-retry').hidden = isGuest;
+  document.getElementById('settings-account-name').textContent = isGuest ? 'ใช้งานแบบ Guest' : (user?.email || name);
+
+  updatePinUI();
+};
+
+const PIN_KEY = 'app_pin_v2';
+const PIN_ATTEMPT_KEY = 'pin_attempt_state';
+// Remove local templates saved by the retired camera feature.
+storageRemove('unigrade:pin-face:v1');
+storageRemove('unigrade:face-demo:descriptor:v1');
+const bytesToBase64 = bytes => btoa(String.fromCharCode(...bytes));
+const hashPin = async (pin, salt) => {
+  const input = new TextEncoder().encode(`${pin}:${salt}`);
+  return bytesToBase64(new Uint8Array(await crypto.subtle.digest('SHA-256', input)));
+};
+const createPinRecord = async pin => {
+  const salt = bytesToBase64(crypto.getRandomValues(new Uint8Array(16)));
+  return { version: 2, salt, hash: await hashPin(pin, salt) };
+};
+const getPinRecord = () => { try { return JSON.parse(storageGet(PIN_KEY)); } catch { return null; } };
+const verifyStoredPin = async pin => {
+  const record = getPinRecord();
+  if (record?.salt && record?.hash) return (await hashPin(pin, record.salt)) === record.hash;
+  const legacy = storageGet('app_pin');
+  if (legacy && pin === legacy) {
+    if (storageSet(PIN_KEY, JSON.stringify(await createPinRecord(pin)))) storageRemove('app_pin');
+    return true;
+  }
+  return false;
+};
+const emptyPinAttempts = () => ({attempts:0, blockedUntil:0});
+let pinAttempts = emptyPinAttempts();
+try {
+  const saved = JSON.parse(sessionStorage.getItem(PIN_ATTEMPT_KEY));
+  if (Number.isSafeInteger(saved?.attempts) && saved.attempts >= 0 && Number.isFinite(saved.blockedUntil)) pinAttempts = saved;
+} catch {}
+const getPinDelay = () => Math.max(0, pinAttempts.blockedUntil - Date.now());
+const recordPinFailure = () => {
+  pinAttempts.attempts = Math.min(8, pinAttempts.attempts + 1);
+  const delay = pinAttempts.attempts < 3 ? 0 : Math.min(30000, 1000 * 2 ** (pinAttempts.attempts - 3));
+  pinAttempts.blockedUntil = Date.now() + delay;
+  try { sessionStorage.setItem(PIN_ATTEMPT_KEY, JSON.stringify(pinAttempts)); } catch {}
+  return delay;
+};
+const clearPinFailures = () => {
+  pinAttempts = emptyPinAttempts();
+  try { sessionStorage.removeItem(PIN_ATTEMPT_KEY); } catch {}
+};
+
+const updatePinUI = () => {
+    const hasPin = !!(storageGet(PIN_KEY) || storageGet('app_pin'));
+    // Update SVG icon: locked vs unlocked
+    const iconWrap = document.getElementById('pin-icon-wrap');
+    const iconSvg = document.getElementById('pin-icon-svg');
+    if (iconSvg) {
+      iconSvg.innerHTML = hasPin
+        ? '<rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>'
+        : '<rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>';
+    }
+    if (iconWrap) iconWrap.className = `settings-row-icon ${hasPin ? 'icon-orange' : 'icon-neutral'}`;
+    document.getElementById('pin-text').textContent = hasPin ? 'ยกเลิกตัวล็อกหน้าจอ' : 'ตัวล็อกหน้าจอด้วย PIN';
+};
+
+function bindPinPad(id, onConfirm) {
+  const form = document.getElementById(id);
+  const keys = form.querySelector('.pin-keypad');
+  const confirm = form.querySelector('[type="submit"]');
+  const feedback = form.querySelector('.pin-feedback');
+  const dots = form.querySelector('.pin-dots');
+  const count = form.querySelector('.pin-count');
+  const requiresStoredPin = id !== 'pin-setup-form';
+  let waitTimer;
+  let generation = 0;
+  keys.innerHTML = '123456789'.split('').map(number =>
+    `<button type="button" data-pin-key="${number}">${number}</button>`).join('') +
+    '<span aria-hidden="true"></span><button type="button" data-pin-key="0">0</button><button type="button" data-pin-key="Backspace" aria-label="ลบตัวเลขล่าสุด">⌫</button>';
+  const buttons = [...keys.querySelectorAll('button')];
+  let pin = '';
+  let busy = false;
+  const render = () => {
+    clearTimeout(waitTimer);
+    const delay = requiresStoredPin ? getPinDelay() : 0;
+    confirm.disabled = busy || pin.length < 4 || delay > 0;
+    buttons.forEach(button => { button.disabled = busy || delay > 0; });
+    if (delay > 0 && form.getClientRects().length) {
+      feedback.textContent = `ลองอีกครั้งใน ${Math.ceil(delay / 1000)} วินาที`;
+      waitTimer = setTimeout(() => { feedback.textContent = ''; render(); }, Math.min(delay, 1000));
+    }
+    const message = pin.length ? `กรอกแล้ว ${pin.length} หลัก` : '';
+    if (count.textContent !== message) count.textContent = message;
+    dots.innerHTML = Array.from({length:Math.max(4,pin.length)}, (_, index) =>
+      `<span class="${index < pin.length ? 'filled' : ''}"></span>`).join('');
+  };
+  const edit = key => {
+    if (busy || (requiresStoredPin && getPinDelay() > 0)) return;
+    pin = key === 'Backspace' ? pin.slice(0, -1) : (pin + key).slice(0, 6);
+    feedback.textContent = '';
+    render();
+  };
+  keys.addEventListener('click', event => {
+    const key = event.target.closest('[data-pin-key]')?.dataset.pinKey;
+    if (key) edit(key);
+  });
+  form.addEventListener('keydown', event => {
+    if (event.ctrlKey || event.altKey || event.metaKey) return;
+    const key = event.key.replace(/[๐-๙]/, digit => String(digit.charCodeAt(0) - 0x0E50));
+    if (/^[0-9]$/.test(key) || key === 'Backspace') { event.preventDefault(); edit(key); }
+    else if (key === 'Enter' && event.target === form) { event.preventDefault(); form.requestSubmit(); }
+  });
+  form.addEventListener('focus', render);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (confirm.disabled) return;
+    const attempt = generation;
+    const isCurrent = () => attempt === generation;
+    busy = true;
+    render();
+    try {
+      await onConfirm(pin, isCurrent);
+    } catch (error) {
+      if (!isCurrent()) return;
+      pin = '';
+      feedback.textContent = error.message || 'ดำเนินการไม่สำเร็จ กรุณาลองใหม่';
+      form.focus({preventScroll:true});
+    } finally {
+      busy = false;
+      render();
+    }
+  });
+  render();
+  return {
+    clear: () => { generation++; pin = ''; feedback.textContent = ''; render(); },
+    focus: () => form.focus({preventScroll:true})
+  };
+}
+
+const confirmStoredPin = async (pin, isCurrent) => {
+  const remaining = getPinDelay();
+  if (remaining > 0) throw new Error(`ลองใหม่ใน ${Math.ceil(remaining / 1000)} วินาที`);
+  const matched = await verifyStoredPin(pin);
+  if (!isCurrent()) return;
+  if (!matched) {
+    const delay = recordPinFailure();
+    throw new Error(delay ? `PIN ไม่ถูกต้อง ลองใหม่ใน ${Math.ceil(delay / 1000)} วินาที` : 'PIN ไม่ถูกต้อง');
+  }
+  clearPinFailures();
+};
+let pendingPinAction = null;
+function askForPin(title, detail, action) {
+  pendingPinAction = action;
+  document.getElementById('pin-verify-title').textContent = title;
+  document.getElementById('pin-verify-subtitle').textContent = detail;
+  pinVerify.clear();
+  openModal('settings-pin-verify');
+}
+const pinEntry = bindPinPad('pin-entry-form', async (pin, isCurrent) => {
+  await confirmStoredPin(pin, isCurrent);
+  if (!isCurrent() || document.getElementById('pin-entry-view').style.display === 'none') return;
+  pinEntry.clear();
+  triggerWelcomeAndStart();
+});
+const pinVerify = bindPinPad('pin-verify-form', async (pin, isCurrent) => {
+  const action = pendingPinAction;
+  await confirmStoredPin(pin, isCurrent);
+  if (!isCurrent() || activeModal?.id !== 'settings-pin-verify' || action !== pendingPinAction) return;
+  closeModal('settings-pin-verify');
+  await action?.();
+});
+const pinSetup = bindPinPad('pin-setup-form', async (pin, isCurrent) => {
+  const owner = dataKey();
+  const record = await createPinRecord(pin);
+  if (!isCurrent() || !owner || dataKey() !== owner || activeModal?.id !== 'settings-pin-setup') return;
+  if (!storageSet(PIN_KEY, JSON.stringify(record))) throw new Error('บันทึก PIN บนอุปกรณ์นี้ไม่ได้');
+  storageRemove('app_pin');
+  clearPinFailures();
+  updatePinUI();
+  closeModal('settings-pin-setup');
+  toast('ตั้งตัวล็อกหน้าจอสำเร็จ');
+});
+document.getElementById('btn-pin-toggle').addEventListener('click', () => {
+  if (storageGet(PIN_KEY) || storageGet('app_pin')) {
+    askForPin('ยกเลิกตัวล็อกหน้าจอ', 'ยืนยัน PIN เดิมเพื่อปิดตัวล็อกบนอุปกรณ์นี้', () => {
+      [PIN_KEY, 'app_pin'].forEach(storageRemove);
+      clearPinFailures();
+      updatePinUI();
+      toast('ยกเลิกตัวล็อกหน้าจอแล้ว');
+    });
+  } else {
+    pinSetup.clear();
+    openModal('settings-pin-setup');
+  }
+});
+
+// ─── CUSTOM GRADE SCALE LOGIC ───
+document.getElementById('btn-edit-scale').addEventListener('click', () => {
+  const subject = currentCourse(courseEditing);
+  if (!subject) return;
+  const boundaries = getBoundaries(subject);
+  document.getElementById('grade-scale-inputs').innerHTML = GRADES.filter(grade => grade !== 'F').map(grade =>
+    `<label class="scale-row"><strong>${grade}</strong><span>คะแนนขั้นต่ำ</span>
+      <input class="w-input" aria-label="คะแนนขั้นต่ำเกรด ${grade}" data-scale-grade="${grade}" type="number" min="0" max="100" step="any" inputmode="decimal" value="${boundaries[grade]}">
+    </label>`
+  ).join('');
+  openModal('grade-scale-modal');
+});
+
+function setSubjectScale(subject, boundaries) {
+  const previous = subject.customBoundaries;
+  if (boundaries) subject.customBoundaries = boundaries;
+  else delete subject.customBoundaries;
+  if (!saveData({requireLocal:true})) {
+    if (previous) subject.customBoundaries = previous;
+    else delete subject.customBoundaries;
+    toast('บันทึกเกณฑ์ไม่ได้ กรุณาลองอีกครั้ง', true);
+    return;
+  }
+  document.getElementById('subject-edit-scale-status').textContent = boundaries ? 'ใช้เกณฑ์ของวิชานี้' : 'ใช้เกณฑ์มาตรฐาน';
+  renderSubjectDetail();
+  closeModal('grade-scale-modal');
+  toast(boundaries ? 'บันทึกเกณฑ์ตัดเกรดแล้ว' : 'คืนเกณฑ์ตัดเกรดมาตรฐานแล้ว');
+}
+document.getElementById('btn-save-scale').addEventListener('click', () => {
+  const subject = currentCourse(courseEditing);
+  if (!subject) return;
+  const next = {F:0};
+  for (const input of document.querySelectorAll('[data-scale-grade]')) next[input.dataset.scaleGrade] = input.valueAsNumber;
+  const boundaries = validBoundaries(next);
+  if (!boundaries) { toast('เกณฑ์ต้องอยู่ระหว่าง 0–100 และเรียงจากมากไปน้อย', true); return; }
+  setSubjectScale(subject, boundaries);
+});
+document.getElementById('btn-reset-scale').addEventListener('click', () => {
+  const subject = currentCourse(courseEditing);
+  if (subject) setSubjectScale(subject, null);
+});
+
+// ─── CALCULATIONS ───
+
+// Lightweight per-render cache — busted on every saveData()
+let _calcCache = new WeakMap();
+const bustCache = () => { _calcCache = new WeakMap(); };
+
+const calcSubject = s => {
+  if (!s) return { score: null, raw: null, status: 'ungraded' };
+  if (_calcCache.has(s)) return _calcCache.get(s);
+  let result;
+  if (s.quickMode && s.quickGrade === 'W') { result = { score: null, raw: null, isW: true, status: 'withdrawn' }; }
+  else if (s.quickMode && s.quickGrade && !Number.isFinite(GP[s.quickGrade])) { result = { score: null, raw: null, status: 'non-gpa' }; }
+  else if (s.quickMode && s.quickGrade) { const m = getBoundaries(s)[s.quickGrade] ?? 0; result = { score: m, raw: m, status: 'graded' }; }
+  else if (s.quickMode) { result = { score: null, raw: null, status: 'ungraded' }; }
+  else {
+    let earned = 0, assessedItems = 0;
+    (s.categories || []).forEach(c => {
+      (c.items || []).forEach(i => {
+        if (i.locked && i.score !== '') {
+          assessedItems += 1;
+          earned += (parseFloat(i.score) || 0) / (parseFloat(i.maxScore) || 100) * (parseFloat(i.weight) || 0);
+        }
+      });
+    });
+    result = assessedItems ? { score: earned, raw: earned, status: 'estimated', assessedItems } : { score: null, raw: null, status: 'ungraded', assessedItems: 0 };
+  }
+  _calcCache.set(s,result); return result;
+};
+
+const scoreToGrade = (score, s) => {
+  if (s?.quickMode && s.quickGrade === 'W') return { letter: 'W', gp: null };
+  if (s?.quickMode && s.quickGrade) return { letter: s.quickGrade, gp: GP[s.quickGrade] ?? null };
+  if (s?.quickMode) return { letter: '-', gp: null };
+  if (score === null || score === undefined || !Number.isFinite(Number(score))) return { letter: '-', gp: null };
+  
+  const b = getBoundaries(s);
+  for (const k of GRADES) if (score >= b[k]) return { letter: k, gp: GP[k] };
+  return { letter: 'F', gp: 0 };
+};
+
+const calcTermGPA = term => {
+  if (_calcCache.has(term)) return _calcCache.get(term);
+  let cr = 0, gp = 0;
+  (term.subjects || []).filter(isFinalized).forEach(s => {
+    const r = calcSubject(s), g = scoreToGrade(r.score, s);
+    if (g.gp !== null && g.gp !== undefined) { const c = parseFloat(s.credits) || 0; cr += c; gp += g.gp * c; }
+  });
+  const result = { gpa: cr ? gp / cr : null, credits: cr }; _calcCache.set(term,result); return result;
+};
+
+const calcCumGPA = () => {
+  let cr = 0, gp = 0;
+  appData.terms.forEach(t => {
+    const r = calcTermGPA(t);
+    if (r.gpa !== null) { cr += r.credits; gp += r.gpa * r.credits; }
+  });
+  return { gpa: cr ? gp / cr : null, credits: cr };
+};
+
+// ─── SWIPE TO GO BACK ───
+let touchstartX = 0;
+let touchstartY = 0;
+document.addEventListener('touchstart', e => {
+    if (activeModal || e.target.closest('.dock-container, input, textarea, select')) { touchstartX = Infinity; return; }
+    touchstartX = e.changedTouches[0].screenX;
+    touchstartY = e.changedTouches[0].screenY;
+}, {passive: true});
+
+document.addEventListener('touchend', e => {
+    const touchendX = e.changedTouches[0].screenX;
+    const touchendY = e.changedTouches[0].screenY;
+    const deltaX = touchendX - touchstartX;
+    const deltaY = Math.abs(touchendY - touchstartY);
+    
+    // Swipe right detected
+    if (touchstartX < 60 && deltaX > 70 && deltaY < 60) {
+        if (currentView === 'subject') {
+            switchView(window.prevView || 'subjects');
+        }
+    }
+}, {passive: true});
+
+// ─── SCROLL TOP BAR EFFECT (throttled) ───
+let _scrollRaf = null;
+document.getElementById('main-wrap').addEventListener('scroll', function() {
+  if (_scrollRaf) return;
+  _scrollRaf = requestAnimationFrame(() => {
+    _scrollRaf = null;
+    const topNav = document.getElementById('top-nav');
+    if (this.scrollTop > 10) { topNav.classList.add('scrolled'); }
+    else { topNav.classList.remove('scrolled'); }
+  });
+}, { passive: true });
+
+// ─── NAVIGATION ───
+const confirmDiscardSubject = proceed => {
+  if (!isDraftSubject()) { proceed(); return; }
+  showConfirm('ยกเลิกการเพิ่มวิชา', 'ข้อมูลในแบบร่างนี้ยังไม่ได้บันทึก ต้องการออกโดยไม่บันทึกหรือไม่?', 'warn', () => {
+    subjectDraft = null;
+    currentSubjId = null;
+    proceed();
+  });
+};
+const compactTermLayout = matchMedia('(max-width: 900px)');
+const termSelector = document.querySelector('#top-nav .term-selector');
+const termSelectorHome = termSelector.parentElement;
+const pageHeading = document.querySelector('#main-wrap .page-heading');
+const placeTermSelector = () => {
+  const inHeading = compactTermLayout.matches && ['subjects', 'targets'].includes(currentView);
+  const destination = inHeading ? pageHeading : termSelectorHome;
+  if (termSelector.parentElement === destination) return;
+  const trigger = document.getElementById('term-trigger');
+  const restoreFocus = document.activeElement === trigger;
+  destination.append(termSelector);
+  if (restoreFocus) trigger.focus({preventScroll:true});
+  placeTermMenu();
+};
+compactTermLayout.addEventListener('change', placeTermSelector);
+
+const switchView = (view, subjId = null, fromHistory = false) => {
+  if (isDraftSubject() && (view !== 'subject' || (subjId !== null && subjId !== currentSubjId))) {
+    confirmDiscardSubject(() => switchView(view, subjId, fromHistory));
+    return;
+  }
+  if (view === 'subject' && (currentView !== 'subject' || currentSubjId !== subjId)) {
+    selectedFinalTarget = null;
+    if (currentView !== 'subject') window.prevView = currentView;
+  }
+  
+  if (subjId !== null) currentSubjId = subjId;
+  currentView = view;
+  document.getElementById('main-wrap').dataset.currentView = view;
+  placeTermSelector();
+  const pageCopy = {
+    dashboard: ['ภาพรวมการเรียน', ''],
+    subjects: ['รายวิชา', ''],
+    calendar: ['ปฏิทินการเรียน', new Intl.DateTimeFormat('th-TH', {month:'long', year:'numeric', timeZone:'Asia/Bangkok'}).format()],
+    subject: [subjectDraft ? 'เพิ่มรายวิชา' : 'รายละเอียดวิชา', subjectDraft ? 'บันทึกได้ทั้งเกรดรวมและคะแนนย่อย' : ''],
+    targets: ['เป้าหมาย GPA', 'วางแผนเกรดของเทอมที่เลือก'],
+    analytics: ['วิเคราะห์ผลการเรียน', 'เปรียบเทียบผลการเรียนระหว่างภาคเรียน'],
+    settings: ['ตั้งค่า', 'บัญชี ข้อมูลการเรียน และการใช้งานแอป']
+  }[view];
+  if (pageCopy) {
+    document.getElementById('page-title').textContent = pageCopy[0];
+    document.getElementById('page-description').textContent = pageCopy[1];
+  }
+
+  ['view-dashboard', 'view-subjects', 'view-subject', 'view-targets', 'view-analytics', 'view-settings', 'view-calendar'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) { el.style.display = 'none'; el.setAttribute('aria-hidden', 'true'); }
+  });
+  
+  const targetId = view === 'subject' ? 'view-subject' : `view-${view}`;
+  const targetEl = document.getElementById(targetId);
+  if (targetEl) {
+    targetEl.style.display = 'grid';
+    targetEl.setAttribute('aria-hidden', 'false');
+
+  }
+  
+  document.querySelectorAll('.dock-item[data-view]').forEach(btn => {
+    const isMatch = btn.dataset.view === view || (view === 'subject' && btn.dataset.view === 'subjects') || (view === 'calendar' && btn.dataset.view === 'dashboard');
+    btn.classList.toggle('active', isMatch);
+    if (isMatch) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  });
+  
+  document.getElementById('main-wrap').scrollTop = 0; renderApp();
+  if(!fromHistory && !subjectDraft && !location.hash.startsWith('#s=')){
+    const route=new URLSearchParams({view,term:String(currentTermId)});if(view==='subject'&&currentSubjId)route.set('subject',String(currentSubjId));
+    const hash='#'+route.toString();if(location.hash!==hash)history.pushState(null,'',hash);
+  }
+};
+window.switchView = switchView;
+const restoreRoute = () => {
+  if(!isAppStarted||location.hash.startsWith('#s='))return;
+  const route=new URLSearchParams(location.hash.slice(1));
+  const view=route.get('view') || 'dashboard';if(!['dashboard','subjects','subject','targets','analytics','settings','calendar'].includes(view))return;
+  const term = Number(route.get('term'));
+  const subject = Number(route.get('subject'));
+  confirmDiscardSubject(() => {
+    if (appData.terms.some(entry => entry.id === term)) currentTermId = term;
+    if (view === 'subject' && !getSubjects().some(entry => entry.id === subject)) {
+      switchView('subjects', null, true);
+      return;
+    }
+    switchView(view, view === 'subject' ? subject : null, true);
+  });
+};
+window.addEventListener('popstate',restoreRoute);
+
+
+document.querySelectorAll('.dock-item[data-view]').forEach(button => {
+  button.addEventListener('click', () => {
+    if (activeModal && !canUseModalDock()) return;
+    while (activeModal) closeModal(activeModal.id);
+    switchView(button.dataset.view);
+    if (!activeModal) button.focus({preventScroll:true});
+  });
+});
+
+const themeOptions = document.querySelectorAll('[data-theme-choice]');
+const updateThemeOptions = () => {
+  for (const option of themeOptions) {
+    option.setAttribute('aria-pressed', String(option.dataset.themeChoice === themeChoice));
+  }
+  document.getElementById('settings-theme-summary').textContent =
+    {system:'ตามระบบ', light:'โหมดสว่าง', dark:'โหมดมืด'}[themeChoice];
+};
+updateThemeOptions();
+document.getElementById('btn-theme-toggle-modal').addEventListener('click', () => {
+  updateThemeOptions();
+  openModal('settings-theme');
+});
+themeOptions.forEach(option => option.addEventListener('click', () => {
+  themeChoice = option.dataset.themeChoice;
+  storageSet('st_theme', themeChoice);
+  applyTheme();
+  updateThemeOptions();
+  renderApp();
+}));
+window.openInfoTab = (tab = 'guide') => {
+  const modal = document.getElementById('info-modal');
+  const titles = {guide:'วิธีใช้ UniGrade', privacy:'ความเป็นส่วนตัว', terms:'ข้อกำหนดการใช้งาน'};
+  const selected = Object.hasOwn(titles, tab) ? tab : 'guide';
+  document.getElementById('info-modal-title').textContent = titles[selected];
+  for (const section of modal.querySelectorAll('[data-info-tab]')) section.hidden = section.dataset.infoTab !== selected;
+  for (const button of modal.querySelectorAll('[data-info-select]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.infoSelect === selected));
+  }
+  if (activeModal !== modal) openModal('info-modal');
+  else modal.querySelector('.modal-box').scrollTop = 0;
+};
+document.getElementById('btn-info-center')?.addEventListener('click', () => window.openInfoTab());
+
+const hideGradeControl = document.getElementById('hide-grade-switch');
+const updateGradePrivacyPreview = () => {
+  const isHidden = document.documentElement.classList.contains('hide-grades');
+  hideGradeControl.checked = isHidden;
+  const value = calcTermGPA(getTerm()).gpa;
+  document.getElementById('privacy-gpa-value').textContent = isHidden ? '••••' : value === null ? '–' : value.toFixed(2);
+};
+document.getElementById('btn-hide-grades-settings').addEventListener('click', () => {
+  updateGradePrivacyPreview();
+  openModal('settings-hide-grades');
+});
+hideGradeControl.addEventListener('change', () => {
+  document.documentElement.classList.toggle('hide-grades', hideGradeControl.checked);
+  storageSet('hide_grades', String(hideGradeControl.checked));
+  updateHideGradesUI();
+  updateGradePrivacyPreview();
+  if (currentView === 'analytics') renderAnalytics();
+});
+
+const updateHideGradesUI = () => {
+  const isHidden = document.documentElement.classList.contains('hide-grades');
+  const settingsBtn = document.getElementById('btn-hide-grades-settings');
+  const indicator = document.getElementById('hide-grades-indicator');
+  
+  if (settingsBtn) {
+    const icon = settingsBtn.querySelector('.settings-row-icon');
+    const detail = settingsBtn.querySelector('.settings-row-label small');
+    if (icon) {
+      // SVG eye / eye-off icons
+      icon.innerHTML = isHidden
+        ? `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`
+        : `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`;
+    }
+    if (detail) detail.textContent = isHidden ? 'กำลังซ่อนเกรดและ GPA' : 'ปิดตัวเลขเกรดเวลาคนอื่นมองเห็น';
+  }
+  
+  if (indicator) {
+    indicator.style.display = isHidden ? 'flex' : 'none';
+  }
+};
+
+// Load hide grades setting on init
+const loadHideGradesSetting = () => {
+  document.documentElement.classList.toggle('hide-grades', storageGet('hide_grades') === 'true');
+  updateHideGradesUI();
+};
+
+const playTermChangeAnimation = () => {
+  const main = document.getElementById('main-wrap');
+  const trigger = document.getElementById('term-trigger');
+  main?.classList.remove('term-changing');
+  trigger?.classList.remove('term-changing');
+  if (main) void main.offsetWidth;
+  main?.classList.add('term-changing');
+  trigger?.classList.add('term-changing');
+  window.setTimeout(() => {
+    main?.classList.remove('term-changing');
+    trigger?.classList.remove('term-changing');
+  }, 520);
+};
+
+const regTermKey = term => {
+  if (!term) return '';
+  const numeric = term.name.match(/(?:^|\s)([123]\s*\/\s*\d{4})(?:$|\s)/)?.[1];
+  const labeled = term.name.match(/ภาคเรียนที่\s*([12]).*?ปีการศึกษา\s*(\d{4})/);
+  return term.regTermKey || numeric?.replace(/\s/g, '') || (labeled ? `${labeled[1]}/${labeled[2]}` : '');
+};
+const chronologicalTerms = terms => {
+  const dated = terms.map(term => {
+    const [period, year] = regTermKey(term).split('/').map(Number);
+    return {term, date: year * 10 + period};
+  });
+  const sorted = dated.filter(entry => Number.isFinite(entry.date)).sort((a, b) => a.date - b.date);
+  let index = 0;
+  return dated.map(entry => Number.isFinite(entry.date) ? sorted[index++].term : entry.term);
+};
+const termDescription = term => {
+  const regKey = regTermKey(term);
+  if (!regKey) return term?.name || 'เลือกเทอม';
+  const [period, year] = regKey.split('/');
+  return period === '3' ? `ภาคฤดูร้อน · ปีการศึกษา ${year}` : `ภาคเรียนที่ ${period} · ปีการศึกษา ${year}`;
+};
+const courseIcon = tone => `<span class="subject-list-icon subject-tone-${tone % 5}" aria-hidden="true">${UI_ICONS.book}</span>`;
+const renderApp = () => {
+  if(!hasAppInitialized) return; 
+  
+  const term = getTerm();
+  const termLabel = document.getElementById('term-label');
+  termLabel.textContent = regTermKey(term).replace('/', ' / ') || term?.name || 'เลือกเทอม';
+  termLabel.title = termDescription(term);
+  const description = document.getElementById('page-description');
+  if (currentView === 'dashboard') description.textContent = termDescription(term);
+  if (currentView === 'subjects') {
+    const credits = term.subjects.reduce((total, subject) => total + Number(subject.credits || 0), 0);
+    description.textContent = `${termDescription(term)} · ${term.subjects.length} วิชา · ${credits} หน่วยกิต`;
+  }
+  if (currentView === 'analytics') description.textContent = 'เปรียบเทียบผลการเรียนระหว่างภาคเรียน';
+  if (currentView === 'settings') description.textContent = 'บัญชี ข้อมูลการเรียน และการใช้งานแอป';
+  
+  // Update hide grades UI
+  updateHideGradesUI();
+  
+  // Render Term List — skip if content unchanged
+  const termSig = currentTermId + '|' + appData.terms.map(t => t.id + ':' + t.name + ':' + (t.subjects?.length || 0)).join('|');
+  if (renderApp._lastTermSig !== termSig) {
+    renderApp._lastTermSig = termSig;
+    const menu = document.getElementById('term-list');
+    menu.innerHTML = `<div class="term-menu-head"><div><h2 id="term-menu-title">เปลี่ยนเทอม</h2><p>เลือกเทอมที่ต้องการดูผลการเรียน</p></div><button type="button" class="term-menu-close" aria-label="ปิดเมนู" onclick="toggleTermDropdown(false)">${UI_ICONS.close}</button></div><div class="term-menu-items"></div>`;
+    const items = menu.querySelector('.term-menu-items');
+    appData.terms.forEach((term, index) => {
+      const item = document.createElement('button');
+      const active = term.id === currentTermId;
+      item.type = 'button';
+      item.className = 'term-item' + (active ? ' active' : '');
+      item.style.setProperty('--term-order', index);
+      item.dataset.id = term.id;
+      if (active) item.setAttribute('aria-current', 'true');
+      const number = document.createElement('span');
+      number.className = 'term-index';
+      number.textContent = String(index + 1).padStart(2, '0');
+      const detail = document.createElement('span');
+      detail.className = 'term-detail';
+      const name = document.createElement('strong');
+      name.textContent = term.name;
+      const count = document.createElement('small');
+      count.textContent = `${term.subjects?.length || 0} วิชา`;
+      detail.append(name, count);
+      const state = document.createElement('span');
+      state.className = 'term-state';
+      if (active) state.textContent = 'กำลังดู';
+      else state.innerHTML = UI_ICONS.arrowUpRight;
+      item.append(number, detail, state);
+      item.addEventListener('click', () => {
+        if (term.id === currentTermId) { toggleTermDropdown(false); return; }
+        toggleTermDropdown(false);
+        confirmDiscardSubject(() => {
+          currentTermId = term.id; currentSubjId = null; saveData();
+          switchView(currentView === 'subject' ? 'subjects' : currentView);
+          playTermChangeAnimation();
+        });
+      });
+      items.append(item);
+    });
+    placeTermMenu();
+  }
+
+  if (currentView === 'dashboard') renderDashboard();
+  else if (currentView === 'subjects') renderSubjectsList();
+  else if (currentView === 'subject') renderSubjectDetail();
+  else if (currentView === 'targets') renderTargetView();
+  else if (currentView === 'analytics') renderAnalytics();
+  else if (currentView === 'calendar') renderStudyCalendar();
+  renderRegSyncStatus();
+  document.getElementById('settings-conflict-action').hidden = !syncConflict;
+  renderSettingsTerms();
+};
+
+const dateLabel = (value, includeYear = false) => new Date(value).toLocaleDateString('th-TH', {
+  timeZone: 'Asia/Bangkok', day: 'numeric', month: 'short', year: includeYear ? 'numeric' : undefined
+});
+const timeLabel = value => value.includes('T00:00:00') ? '' : new Date(value).toLocaleTimeString('th-TH',{timeZone:'Asia/Bangkok',hour:'2-digit',minute:'2-digit'}) + ' น.';
+const getStudySchedule = () => {
+  const now = new Date();
+  const deadlines = getAllDeadlines().map(d=>({...d,sortAt:Date.parse(d.dl+'T23:59:59+07:00'),source:'course'})).filter(d=>d.sortAt>=now.getTime());
+  return [...deadlines, ...upcomingCalendar(appData.calendar, now)].sort((a, b) => a.sortAt - b.sortAt);
+};
+const dateBadge = value => {
+  const [day, ...month] = new Date(value).toLocaleDateString('th-TH', {timeZone:'Asia/Bangkok', day:'2-digit', month:'short'}).split(' ');
+  return `<time class="deadline-date" datetime="${value.slice(0, 10)}"><strong>${day}</strong> <small>${month.join(' ')}</small></time>`;
+};
+
+const regScheduleLabel = ({start, end}) => {
+  const startTime = timeLabel(start);
+  const endTime = timeLabel(end);
+  if (start.slice(0, 10) === end.slice(0, 10)) {
+    const sameDayTime = startTime && endTime && startTime !== endTime
+      ? `${startTime} – ${endTime}`
+      : startTime || (endTime && `ถึง ${endTime}`);
+    return ['BUU REG', sameDayTime].filter(Boolean).join(' · ');
+  }
+  const acrossYears = start.slice(0, 4) !== end.slice(0, 4);
+  const startDetail = [acrossYears && dateLabel(start, true), startTime].filter(Boolean).join(' ');
+  const endDetail = [dateLabel(end, acrossYears), endTime].filter(Boolean).join(' ');
+  return ['BUU REG', startDetail && `เริ่ม ${startDetail}`, `ถึง ${endDetail}`].filter(Boolean).join(' · ');
+};
+
+const renderSchedule = d => {
+  if (d.source === 'reg') {
+    return `<a class="dashboard-deadline" href="${escapeHTML(appData.calendar.sourceUrl)}" target="_blank" rel="noopener noreferrer">${dateBadge(d.start)}<span class="deadline-detail"><strong>${escapeHTML(d.title)}</strong><small>${escapeHTML(regScheduleLabel(d))}</small></span>${UI_ICONS.chevron}</a>`;
+  }
+  const date = d.dl + 'T00:00:00+07:00';
+  return `<button class="dashboard-deadline" type="button" onclick="window.switchView('subject', ${Number(d.sId)})">${dateBadge(date)}<span class="deadline-detail"><strong>${escapeHTML(d.item)}</strong><small>${escapeHTML(d.subj)}</small></span><span class="deadline-desktop-date">${dateLabel(date)}</span>${UI_ICONS.chevron}</button>`;
+};
+
+const useWideWorkspace = document.documentElement.classList.contains('wide-device');
+const renderDashboard = () => {
+  const subjects = getSubjects(), termR = calcTermGPA(getTerm()), cum = calcCumGPA();
+  const priorHowTo = document.getElementById('howto-details');
+  const howToExpanded = priorHowTo ? priorHowTo.open : false;
+  const goal = appData.gpaTarget ?? 3.0;
+
+  // Match the existing target planner's locked-score and remaining-credit rules.
+  let completedCredits = 0, completedPoints = 0, remainingCredits = 0, remainingCount = 0;
+  subjects.forEach(s => {
+    const result = calcSubject(s), grade = scoreToGrade(result.score, s), credits = parseFloat(s.credits) || 0;
+    if (s.quickMode && s.quickGrade && !Number.isFinite(GP[s.quickGrade])) return;
+    const assessed = isFinalized(s);
+    if (assessed && grade.gp !== null && grade.gp !== undefined) {
+      completedCredits += credits;
+      completedPoints += grade.gp * credits;
+    } else {
+      remainingCredits += credits;
+      remainingCount++;
+    }
+  });
+  const required = remainingCredits ? Math.max(0, (goal * (completedCredits + remainingCredits) - completedPoints) / remainingCredits) : null;
+  const isReachable = required === null || required <= 4;
+  const current = completedCredits ? completedPoints / completedCredits : null;
+  const goalMessage = !subjects.length
+    ? 'เพิ่มวิชาแรกเพื่อเริ่มวางแผนเกรดเป้าหมาย'
+    : required === null
+      ? (current !== null && current >= goal ? 'ถึงเป้าหมายแล้วในเทอมนี้' : 'ประเมินครบทุกวิชาแล้ว')
+      : isReachable
+        ? `ต้องทำ GP เฉลี่ย ${required.toFixed(2)} ใน ${remainingCount} วิชาที่เหลือ`
+        : 'เป้าหมายนี้ต้องใช้ GP มากกว่า 4.00 ในวิชาที่เหลือ';
+
+  const courseRows = subjects.map((s, index) => {
+    const result = calcSubject(s), grade = scoreToGrade(result.score, s);
+    const creditCount = safeNumber(s.credits, 0, 20);
+    const credits = `${creditCount} หน่วยกิต`;
+    const status = isFinalized(s) ? 'ผลจริง' : result.score !== null ? 'คาดการณ์' : '';
+    const actionLabel = useWideWorkspace ? '' : ` aria-label="เปิดวิชา ${escapeHTML(s.name)}"`;
+    return `<button class="dashboard-course" type="button" onclick="window.switchView('subject', ${Number(s.id)})"${actionLabel}>
+      ${courseIcon(index)}
+      <span class="course-name">${escapeHTML(s.name)}<small>${useWideWorkspace ? status || 'ยังไม่มีเกรด' : credits + (status ? ` · ${status}` : '')}</small></span>
+      <span class="course-credits">${useWideWorkspace ? creditCount : credits}</span>
+      <span class="course-grade grade-letter tag ${grade.letter}">${grade.letter}</span>
+      <span class="course-arrow" aria-hidden="true">${UI_ICONS.chevron}</span>
+    </button>`;
+  }).join('');
+  const schedules = getStudySchedule();
+  const deadlineRows = schedules.slice(0, 3).map(renderSchedule).join('');
+
+  const showRegIntro=!appData.calendar && !appData.regSync && !appData.terms.some(t=>t.subjects.length) && storageGet((dataKey() || 'st_data:guest')+':reg-intro-dismissed')!=='true';
+  const dashboard = document.getElementById('view-dashboard');
+  dashboard.classList.toggle('dashboard-onboarding', showRegIntro);
+  if (currentView === 'dashboard') {
+    document.getElementById('page-title').textContent = showRegIntro ? 'เริ่มต้น UniGrade' : 'ภาพรวมการเรียน';
+    document.getElementById('page-description').textContent = showRegIntro ? '' : termDescription(getTerm());
+  }
+  dashboard.innerHTML = `
+    ${useWideWorkspace ? `<section class="dashboard-goal workspace-overview" aria-label="สรุปผลการเรียนเทอมนี้">
+      <dl class="workspace-metrics">
+        <div class="workspace-metric"><dt>GPA เทอมนี้</dt><dd class="grade-letter">${termR.gpa === null ? '–' : termR.gpa.toFixed(2)}</dd></div>
+        <div class="workspace-metric"><dt>GPA สะสม</dt><dd class="grade-letter">${cum.gpa === null ? '–' : cum.gpa.toFixed(2)}</dd></div>
+        <div class="workspace-metric"><dt>หน่วยกิตเทอมนี้</dt><dd>${completedCredits + remainingCredits}<small>ประเมินแล้ว ${completedCredits}</small></dd></div>
+      </dl>
+      <div class="workspace-target">
+        <h2>เป้าหมาย GPA <span class="grade-letter">${goal.toFixed(2)}</span></h2>
+        <p class="grade-letter ${isReachable ? '' : 'goal-alert'}">${goalMessage}</p>
+        <button class="gpa-hero-target" type="button" onclick="window.switchView('targets')">วางแผนเกรด ${UI_ICONS.arrowUpRight}</button>
+      </div>
+    </section>` : `<section class="dashboard-goal" aria-label="สรุปผลการเรียนเทอมนี้">
+      <div class="gpa-hero-summary">
+        <div class="gpa-hero-copy">
+          <h2>GPA เทอมนี้</h2>
+          <strong class="gpa-hero-value grade-letter">${termR.gpa === null ? '–' : termR.gpa.toFixed(2)}</strong>
+          <button class="gpa-hero-target" type="button" onclick="window.switchView('targets')">
+            <span class="grade-letter">เป้าหมาย ${goal.toFixed(2)}</span>
+            <span class="gpa-hero-track grade-letter" aria-hidden="true"><span style="width:${Math.min(100, goal / 4 * 100)}%"></span></span>
+          </button>
+        </div>
+        <picture class="gpa-mascot" aria-hidden="true">
+          <source media="(min-width: 901px)" srcset="assets/nual-gpa-book.webp" width="275" height="244">
+          <img src="assets/nual-gpa-book.webp" width="150" height="133" alt="">
+        </picture>
+      </div>
+      <button type="button" class="gpa-hero-footer" onclick="window.switchView('targets')" aria-label="วางแผนเกรด">
+        <span>สะสม <strong class="grade-letter">${cum.gpa === null ? '–' : cum.gpa.toFixed(2)}</strong></span>
+        <span>${completedCredits + remainingCredits} หน่วยกิตในเทอมนี้</span>
+        ${UI_ICONS.arrowUpRight}
+      </button>
+      <p class="gpa-hero-note grade-letter ${isReachable ? '' : 'goal-alert'}"${isReachable ? ' hidden' : ''}>${goalMessage}</p>
+    </section>`}
+    <div class="dashboard-actions no-print">
+      <button class="btn btn-outline" type="button" onclick="updateRegNow()" data-reg-update>${UI_ICONS.sync} อัปเดต REG</button>
+      <button class="btn btn-accent" type="button" onclick="startSubjectDraft()">${UI_ICONS.plus} เพิ่มรายวิชา</button>
+    </div>
+    ${showRegIntro ? `<section class="buu-first-use" aria-labelledby="buu-first-title">
+      <div class="buu-first-card"><img src="assets/nual-login-wave.webp" width="196" height="174" alt=""><h2 id="buu-first-title">สมุดเกรดของคุณ</h2><p>เชื่อม BUU REG เพื่อดึงรายวิชา<br>เกรด และปฏิทินการศึกษา</p></div>
+      <div class="buu-first-actions"><button type="button" class="btn btn-accent" onclick="openBuuImport()" data-reg-update>${UI_ICONS.sync} เชื่อมต่อ BUU REG</button><button type="button" class="btn btn-outline" onclick="dismissRegIntro(); startSubjectDraft()">${UI_ICONS.plus} กรอกรายวิชาเอง</button></div>
+      <button type="button" class="text-link buu-first-help" id="buu-first-help" aria-controls="howto-details" aria-expanded="${howToExpanded}">ดูวิธีใช้งาน</button>
+    </section>` : ''}
+    <section class="dashboard-index ani" aria-label="รายวิชาในเทอมนี้">
+      <div class="dashboard-section-head"><h2>รายวิชาเทอมนี้</h2><button type="button" class="text-link" onclick="window.switchView('subjects')">${useWideWorkspace ? 'ดูรายวิชาทั้งหมด' : 'ดูทั้งหมด'}</button></div>
+      ${subjects.length ? `${useWideWorkspace ? '<div class="workspace-course-head" aria-hidden="true"><span>รายวิชา</span><span>หน่วยกิต</span><span class="grade-letter">เกรด</span></div>' : ''}<div class="dashboard-courses">${courseRows}</div>` : emptyStateHTML('book', 'ยังไม่มีรายวิชา', 'เพิ่มวิชาแรกเพื่อเริ่มวางแผนเป้าหมาย', `<button class="btn btn-accent" onclick="window.switchView('subjects'); document.getElementById('btn-add-subject').click();">เพิ่มรายวิชา</button>`)}
+    </section>
+    <section class="dashboard-side ani" aria-label="กำหนดการใกล้ถึง">
+      <div class="dashboard-section-head"><h2>กำหนดการถัดไป</h2><button type="button" class="text-link" id="btn-open-study-calendar" onclick="switchView('calendar')">ดูปฏิทิน</button></div>
+      ${schedules.length ? `<div class="dashboard-deadlines">${deadlineRows}</div>` : '<p class="dashboard-empty">ยังไม่มีกำหนดการถัดไป</p>'}
+      <button type="button" class="btn btn-outline dashboard-calendar-export" onclick="openCalendarExport()">ส่งออก .ics</button>
+    </section>
+    <section class="dashboard-history" aria-label="แนวโน้มผลการเรียน">
+      <div class="dashboard-section-head"><h2>แนวโน้ม GPA</h2></div>
+      <div class="history-chart"><canvas id="chart-dashboard-trend" role="img" aria-label="แนวโน้ม GPA รายเทอม"></canvas></div>
+      ${useWideWorkspace ? '<details class="workspace-trend-values grade-letter"><summary>ดู GPA รายเทอม</summary><table><thead><tr><th scope="col">เทอม</th><th scope="col">GPA</th></tr></thead><tbody></tbody></table></details>' : ''}
+    </section>
+    <button type="button" class="btn btn-outline dashboard-coach" onclick="openGeminiCoach('term')">วางแผนการอ่านกับนวล</button>
+    <details class="dashboard-howto ani" id="howto-details" ${howToExpanded ? 'open' : ''}>
+      <summary aria-controls="howto-content">
+        <div class="howto-head">
+          <span class="howto-icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2.3-3 4"/><path d="M12 17h.01"/></svg></span>
+          <span><h2>คู่มือการใช้งาน</h2><p>เริ่มต้นใช้ UniGrade และไปยังเมนูที่ต้องการได้ทันที</p></span>
+        </div>
+        <span class="howto-chevron" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
+      </summary>
+      <div class="howto-body" id="howto-content">
+        <div class="howto-steps">
+          <button type="button" class="howto-step" onclick="openBuuImport()" data-reg-update><span class="howto-step-icon">${UI_ICONS.sync}</span><span><strong>นำเข้าจาก BUU REG</strong><small>เลือกรายวิชา เกรด และปฏิทินที่ต้องการนำเข้า</small></span>${UI_ICONS.chevron}</button>
+          <button type="button" class="howto-step" onclick="startSubjectDraft()"><span class="howto-step-icon">${UI_ICONS.book}</span><span><strong>เพิ่มวิชาและบันทึกคะแนน</strong><small>กรอกเกรดรวบยอด หรือทยอยบันทึกคะแนนย่อย</small></span>${UI_ICONS.chevron}</button>
+          <button type="button" class="howto-step" onclick="switchView('targets')"><span class="howto-step-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg></span><span><strong>วางเป้าหมาย GPA</strong><small>ดูคะแนนที่ยังต้องทำและวางแผนสำหรับสอบปลายภาค</small></span>${UI_ICONS.chevron}</button>
+          <button type="button" class="howto-step" onclick="switchView('calendar')"><span class="howto-step-icon">${UI_ICONS.calendar}</span><span><strong>ดูปฏิทินการเรียน</strong><small>ตรวจวันส่งงาน วันสอบ และกำหนดการจาก REG</small></span>${UI_ICONS.chevron}</button>
+        </div>
+        <div class="howto-bottom">
+          <button type="button" class="btn btn-outline" onclick="openModal('pwa-install-modal')">ติดตั้ง UniGrade</button>
+          <button type="button" class="btn btn-accent" onclick="openInfoTab('guide')">อ่านคู่มือทั้งหมด ${UI_ICONS.chevron}</button>
+        </div>
+      </div>
+    </details>
+  `;
+
+  if (showRegIntro) {
+    const help = document.getElementById('howto-details');
+    const trigger = document.getElementById('buu-first-help');
+    trigger.addEventListener('click', () => {
+      help.open = !help.open;
+      if (help.open) help.scrollIntoView({block:'nearest'});
+    });
+    help.addEventListener('toggle', () => trigger.setAttribute('aria-expanded', String(help.open)));
+  } else {
+    renderGpaTrend('chart-dashboard-trend', 'dashTrend');
+  }
+};
+
+const renderStudyCalendar = () => {
+  const filters = document.getElementById('study-calendar-filters');
+  const feed = document.getElementById('study-calendar-feed');
+  const schedules = getStudySchedule();
+  const showSchedule = source => {
+    const visible = source === 'all' ? schedules : schedules.filter(event => event.source === source);
+    filters.querySelectorAll('button').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.calendarSource === source)));
+    feed.innerHTML = visible.length ? visible.map(renderSchedule).join('') : '<p class="dashboard-empty">ยังไม่มีกำหนดการในกลุ่มนี้</p>';
+  };
+  filters.onclick = event => {
+    const button = event.target.closest('button[data-calendar-source]');
+    if (button) showSchedule(button.dataset.calendarSource);
+  };
+  showSchedule(filters.querySelector('[aria-pressed="true"]')?.dataset.calendarSource || 'all');
+};
+
+const renderGpaTrend = (id, chartKey, {tooltip, spanGaps = true, xTick, emptyMessage = 'เมื่อมีผลการเรียน กราฟจะแสดงแนวโน้มที่นี่'} = {}) => {
+  const canvas = document.getElementById(id);
+  chartInstances[chartKey]?.destroy();
+  delete chartInstances[chartKey];
+  const terms = chronologicalTerms(appData.terms);
+  const labels = terms.map(term => regTermKey(term) || term.name);
+  const data = terms.map(term => calcTermGPA(term).gpa);
+  const values = data.filter(value => value !== null);
+  const trendDetails = canvas?.closest('.dashboard-history')?.querySelector('.workspace-trend-values');
+  if (trendDetails) {
+    trendDetails.hidden = !values.length;
+    trendDetails.querySelector('tbody').innerHTML = data.map((value, index) => value === null ? '' :
+      `<tr><th scope="row">${escapeHTML(labels[index])}</th><td>${value.toFixed(2)}</td></tr>`).join('');
+  }
+  if (!values.length || typeof Chart !== 'function') {
+    renderChartEmptyState(canvas, values.length ? 'โหลดกราฟไม่สำเร็จ' : emptyMessage);
+    return;
+  }
+  renderChartEmptyState(canvas);
+  const min = Math.max(0, Math.min(2.5, Math.floor((Math.min(...values) - .25) * 2) / 2));
+  const color = chartCssColor('--chart-accent', '#235744');
+  const textColor = chartCssColor('--ink3', '#566a60');
+  chartInstances[chartKey] = new Chart(canvas, {
+    type: 'line',
+    data: { labels, datasets: [{ label: 'GPA', data, borderColor: color, pointBackgroundColor: color,
+      pointBorderWidth: 0, pointRadius: 4, pointHoverRadius: 6, borderWidth: 2.5, spanGaps }] },
+    options: { responsive: true, maintainAspectRatio: false,
+      ...(useWideWorkspace && {animation: false}),
+      scales: {
+        y: { min, max: 4, border: {display:false}, grid: { color: chartCssColor('--chart-grid', '#d6ddce') },
+          ticks: { color:textColor, stepSize: .5, maxTicksLimit: 7, callback: value => Number(value).toFixed(1) } },
+        x: { border: {display:false}, grid: {display:false}, ticks: { color:textColor, maxRotation:0, ...(xTick ? {callback:xTick} : {}) } }
+      },
+      plugins: { legend: {display:false}, tooltip: tooltip || chartTooltip(document.documentElement.dataset.theme === 'dark') }
+    }
+  });
+};
+
+const renderSubjectsList = () => {
+  const subjects = getSubjects();
+  const isReorderMode = window.subjectsReorderMode || false;
+  
+  const grid = document.getElementById('subjects-grid');
+  
+  grid.innerHTML = subjects.map((s, idx) => {
+    const r = calcSubject(s), g = scoreToGrade(r.score, s);
+    const wBan = g.letter === 'W' ? `<span style="font-size:10px; font-weight:800; background:var(--surface-dim); padding:2px 10px; border-radius:100px; margin-bottom:12px; display:inline-block; border: 1px solid var(--glass-border);">ถอนรายวิชา</span>` : '';
+    const dragHandle = isReorderMode ? `<span class="course-reorder">
+      <button type="button" data-move="-1" aria-label="เลื่อน ${escapeHTML(s.name)} ขึ้น" ${idx === 0 ? 'disabled' : ''}>↑</button>
+      <button type="button" data-move="1" aria-label="เลื่อน ${escapeHTML(s.name)} ลง" ${idx === subjects.length - 1 ? 'disabled' : ''}>↓</button>
+    </span>` : '';
+    const reorderStyle = isReorderMode ? 'box-shadow: 0 0 0 2px var(--accent-light); cursor: grab;' : 'cursor: pointer;';
+    const cardTag = isReorderMode ? 'div' : 'button';
+    const clickHandler = isReorderMode ? '' : `type="button" onclick="window.switchView('subject', ${s.id})"`;
+    const gradeClass = `subject-card-${g.letter.replace('+', 'plus')}`;
+    const meta = `${s.regCode ? escapeHTML(s.regCode) + ' · ' : ''}${s.credits} หน่วยกิต · ${isFinalized(s) ? 'ผลจริง' : r.score !== null ? 'คาดการณ์' : 'ยังไม่มีเกรด'}`;
+    return `
+      <${cardTag} class="bento-card col-4 hoverable subject-card ${gradeClass}" data-id="${s.id}" style="animation-delay: ${idx*0.05}s; ${reorderStyle}" ${clickHandler}>
+        ${courseIcon(idx)}
+        <span class="subject-list-copy">
+          <span class="title-md subject-card-name">${escapeHTML(s.name)}</span>
+          <span class="subject-list-meta">${meta}</span>
+          ${wBan}
+        </span>
+        <span class="subject-list-meta subject-list-meta-desktop">${meta}</span>
+        <span class="tag grade-letter ${g.letter}">${g.letter}</span>
+        ${isReorderMode ? dragHandle : `<span class="course-arrow" aria-hidden="true">${UI_ICONS.chevron}</span>`}
+      </${cardTag}>
+    `;
+  }).join('') || emptyStateHTML('book', 'ยังไม่มีรายวิชา', 'เพิ่มวิชาแรกหรือดึงข้อมูลจาก BUU REG');
+  
+  // จัดการ Sortable
+  if (window.sortableInstance) { window.sortableInstance.destroy(); window.sortableInstance = null; }
+  
+  if (isReorderMode) {
+    grid.querySelectorAll('[data-move]').forEach(button => button.onclick = () => {
+      const id = Number(button.closest('[data-id]').dataset.id);
+      const from = subjects.findIndex(subject => subject.id === id);
+      const to = from + Number(button.dataset.move);
+      if (from < 0 || to < 0 || to >= subjects.length) return;
+      [subjects[from], subjects[to]] = [subjects[to], subjects[from]];
+      saveData();
+      renderSubjectsList();
+      const buttons = [...grid.querySelectorAll(`[data-id="${id}"] [data-move]:not(:disabled)`)];
+      (buttons.find(next => next.dataset.move === button.dataset.move) || buttons[0])?.focus();
+    });
+  }
+  if (isReorderMode && typeof Sortable === 'function') {
+    window.sortableInstance = new Sortable(grid, {
+      animation: 250, 
+      easing: "cubic-bezier(0.2, 0.8, 0.2, 1)", 
+      handle: '.subject-card',
+      filter:'button',
+      ghostClass: 'sortable-ghost',
+      chosenClass: 'sortable-chosen',
+      dragClass: 'sortable-drag',
+      onEnd: () => {
+        const orderIds = [...grid.querySelectorAll('.bento-card[data-id]')].map(el => parseInt(el.dataset.id));
+        const term = getTerm(); 
+        term.subjects = orderIds.map(id => term.subjects.find(s => s.id === id)).filter(Boolean);
+        saveData();
+        toast('บันทึกลำดับแล้ว');
+      }
+    });
+  }
+  
+  // อัพเดทปุ่ม
+  const btnToggle = document.getElementById('btn-toggle-reorder');
+  const btnReorder = document.getElementById('btn-reorder-subjects');
+  
+  if (btnToggle && btnReorder) {
+    if (isReorderMode) {
+      btnToggle.style.display = 'none';
+      btnReorder.style.display = 'inline-flex';
+    } else {
+      btnToggle.style.display = 'inline-flex';
+      btnReorder.style.display = 'none';
+    }
+  }
+};
+
+window.updateCredit = val => { const n=Number(val), s=getSubject(); if(!s)return; if(!Number.isFinite(n)||n<0||n>20){toast('หน่วยกิตต้องอยู่ระหว่าง 0–20',true);renderSubjectDetail();return;} s.credits=n; if(!isDraftSubject())saveData();renderSubjectDetail(); };
+
+const gradeReactions = {
+  A: ['a', 'ชูถ้วยฉลอง', 'เก็บช่วงเวลานี้ไว้เลย'],
+  'B+': ['b-plus', 'โบกธงดีใจ', 'อีกก้าวเดียวก็ถึง A'],
+  B: ['b', 'กางปีกไฮไฟว์', 'ทำได้ดีเลย ไปต่อกัน'],
+  'C+': ['c-plus', 'ยิ้มแล้วเปิดสมุด', 'เลือกหนึ่งเรื่องมาทบทวนกัน'],
+  C: ['c', 'วงหัวข้อด้วยดินสอ', 'เริ่มจากเรื่องที่ยังไม่มั่นใจ'],
+  'D+': ['d-plus', 'ก้าวขึ้นหินทีละก้อน', 'ตั้งเป้าเล็ก ๆ แล้วค่อยขยับ'],
+  D: ['d', 'นั่งพักพร้อมแก้วอุ่น', 'พักสักนิด แล้วลองแบ่งเรื่องที่จะอ่าน'],
+  F: ['f', 'กางร่มอยู่เป็นเพื่อน', 'ถ้าพร้อม ลองคุยกับอาจารย์เรื่องวิชานี้']
+};
+const gradeReactionCard = (letter, label, showMessage = false) => {
+  const [pose, caption, message] = gradeReactions[letter];
+  return `<div class="reaction-inner reaction-${pose}"><div class="reaction-copy"><small>${label}</small><strong>${letter}</strong><span>${caption}</span>${showMessage ? `<p>${message}</p>` : ''}</div><img src="assets/nual-grade-${pose}.webp" width="170" height="151" alt=""></div>`;
+};
+const renderGradeReaction = (subject, letter) => {
+  const panel = document.getElementById('grade-reaction');
+  const hidden = document.documentElement.classList.contains('hide-grades');
+  const reaction = isFinalized(subject) && !hidden ? gradeReactions[letter] : null;
+  if (!reaction) {
+    panel.hidden = true;
+    delete panel.dataset.result;
+    panel.replaceChildren();
+    return;
+  }
+  panel.hidden = false;
+  const key = `${subject.id}:${letter}`;
+  if (panel.dataset.result === key) return;
+  panel.dataset.result = key;
+  panel.innerHTML = gradeReactionCard(letter, isDraftSubject() ? 'ตัวอย่างก่อนบันทึก' : 'เกรดที่บันทึก', true);
+};
+
+const showSavedGrade = (subject, letter) => {
+  document.getElementById('grade-saved-subtitle').textContent = `${subject.name} · ${termDescription(getTerm())}`;
+  document.getElementById('grade-saved-reaction').innerHTML = gradeReactionCard(letter, 'เกรดจริง · บันทึกแล้ว');
+  document.getElementById('grade-saved-message').textContent = gradeReactions[letter][2];
+  openModal('grade-saved-modal');
+};
+
+const renderSubjectDetail = () => {
+  const s = getSubject(); if (!s) return;
+  
+  if (!s.categories || s.categories.length === 0 || !s.categories[0].type) {
+    s.categories = [
+      { id: generateId(), type: 'assignment', name: 'คะแนนเก็บ', items: [] },
+      { id: generateId(), type: 'midterm', name: 'สอบกลางภาค', items: [] },
+      { id: generateId(), type: 'final', name: 'สอบปลายภาค', items: [] }
+    ];
+    if (!isDraftSubject()) saveData();
+  }
+
+  document.getElementById('subj-name-input').value = s.name;
+  document.getElementById('subj-code-input').value = s.regCode || '';
+  const draftMode = isDraftSubject();
+  const view = document.getElementById('view-subject');
+  view.classList.toggle('subject-is-draft', draftMode);
+  view.classList.toggle('subject-draft-open', !draftMode || !!s.entrySelected);
+  view.querySelectorAll('[data-entry-mode]').forEach(button => {
+    button.setAttribute('aria-pressed', String(!!s.entrySelected && (button.dataset.entryMode === 'grade') === !!s.quickMode));
+  });
+  document.getElementById('btn-save-subject').style.display = draftMode ? 'inline-flex' : 'none';
+  document.getElementById('btn-cancel-subject').hidden = !draftMode;
+  document.getElementById('subj-name-input').placeholder = draftMode ? 'เช่น Database Systems' : 'ชื่อวิชา';
+  
+  const returnView = window.prevView || 'subjects';
+  document.getElementById('subject-back-label').textContent =
+    {dashboard:'ภาพรวม', subjects:'รายวิชา', targets:'เป้าหมาย', analytics:'วิเคราะห์', calendar:'ปฏิทิน'}[returnView] || 'กลับ';
+  document.getElementById('btn-back-subject').onclick = () => window.switchView(returnView);
+
+  const creditChoices = [1, 2, 3, 4];
+  document.getElementById('subj-credits-container').innerHTML = `<div class="credit-options">${creditChoices.map(credits =>
+    `<button type="button" class="btn btn-outline" aria-pressed="${s.credits === credits}" onclick="updateCredit(${credits})">${credits}</button>`
+  ).join('')}<button type="button" class="btn btn-outline" aria-haspopup="dialog" onclick="openCustomCredit()">กำหนดเอง${creditChoices.includes(s.credits) ? '' : ` · ${s.credits}`}</button></div>`;
+
+  const r = calcSubject(s), g = scoreToGrade(r.score, s);
+  document.getElementById('subject-result-name').textContent = s.name;
+  document.getElementById('subject-result-score').textContent = s.quickMode ? 'เกรดรวบยอด' : r.score === null ? 'ยังไม่บันทึกคะแนน' : `คะแนนสะสม ${r.score.toFixed(1)}%`;
+  document.getElementById('subject-result-grade').textContent = g.gp === null ? (s.quickGrade || '') : `${isFinalized(s) ? 'เกรดจริง' : 'เกรดคาดการณ์'} ${g.letter}`;
+  if (!draftMode) {
+    document.getElementById('page-description').textContent = [s.regCode, `${s.credits} หน่วยกิต`, getTerm()?.regTermKey || getTerm()?.name].filter(Boolean).join(' · ');
+  }
+  renderGradeReaction(s, g.letter);
+
+  const gradeButton = document.getElementById('btn-open-grade');
+  gradeButton.textContent = s.quickMode ? 'แก้ไขเกรดรวบยอด' : 'เกรดรวบยอด';
+  const categories = document.getElementById('categories-container');
+  categories.hidden = !!s.quickMode;
+  if (!s.quickMode) renderCategories();
+  view.classList.toggle('subject-is-quick', !!s.quickMode);
+
+  const targetButtons = document.getElementById('final-target-btns');
+  if (!targetButtons.childElementCount) {
+    targetButtons.innerHTML = GRADES.map(grade =>
+      `<button type="button" class="btn btn-outline" data-tg="${grade}" aria-haspopup="dialog">${grade}</button>`
+    ).join('');
+    targetButtons.addEventListener('click', event => {
+      const button = event.target.closest('[data-tg]');
+      if (!button) return;
+      selectedFinalTarget = button.dataset.tg;
+      updateFinalCalc();
+      showFinalGoal(getSubject(), selectedFinalTarget);
+    });
+  }
+  updateFinalCalc();
+};
+
+window.renderSubjectDetail = renderSubjectDetail;
+
+const scoreLabel = value => Number(value.toFixed(2)).toString();
+function finalGoalFor(subject, grade) {
+  const earned = calcSubject(subject).score;
+  if (subject.quickMode) return {value:'–', label:'คะแนนปลายภาคขั้นต่ำ', note:'เปลี่ยนเป็นโหมดคะแนนย่อยเพื่อคำนวณ'};
+  const cutoff = getBoundaries(subject)[grade];
+  const needed = Math.max(0, cutoff - (earned ?? 0));
+  const finals = subject.categories.filter(category => category.type === 'final')
+    .flatMap(category => category.items).filter(item => item.locked && item.score === '' && Number(item.weight) > 0);
+  const weight = finals.reduce((sum, item) => sum + Number(item.weight), 0);
+  const max = finals.reduce((sum, item) => sum + Number(item.maxScore), 0);
+  const context = earned === null ? 'ยังไม่มีคะแนนที่ประกาศและบันทึกไว้' : `มีคะแนนสะสม ${scoreLabel(earned)} คะแนนสุทธิ`;
+  const label = 'คะแนนปลายภาคขั้นต่ำ';
+  if (needed <= 1e-9) return {value:'0', label, note:`ถึงเกณฑ์เกรด ${grade} แล้ว · ${context}`};
+  if (!weight) return {value:'–', label, note:'เพิ่มรายการปลายภาคและเว้นช่องคะแนนไว้เพื่อคำนวณ'};
+  if (needed - weight > 1e-9) return {value:'เกินน้ำหนักปลายภาค', label:`เป้าหมายเกรด ${grade}`, note:`ยังขาด ${scoreLabel(needed)} คะแนนสุทธิ · ปลายภาคมีน้ำหนัก ${scoreLabel(weight)}%`};
+  const ratio = needed / weight;
+  const sameScale = finals.every(item => Math.abs(Number(item.weight) / Number(item.maxScore) - weight / max) < 1e-9);
+  const roundedUp = value => scoreLabel(Math.ceil((value - 1e-9) * 100) / 100);
+  const value = sameScale ? `${roundedUp(ratio * max)} / ${scoreLabel(max)}` : `${roundedUp(ratio * 100)}%`;
+  return {value, label, note:sameScale ? context : `ทำคะแนนราว ${roundedUp(ratio * 100)}% ในแต่ละรายการ · ${context}`,
+    headline:sameScale ? `ต้องทำอีก ${roundedUp(ratio * max)} จาก ${scoreLabel(max)} คะแนนใน Final` : `ตั้งเป้า ${roundedUp(ratio * 100)}% ในแต่ละรายการปลายภาค`};
+}
+
+function updateFinalCalc() {
+  const subject = getSubject();
+  const target = selectedFinalTarget;
+  const picker = document.getElementById('final-target-btns');
+  for (const button of picker.querySelectorAll('[data-tg]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.tg === target));
+  }
+  const goal = subject && target ? finalGoalFor(subject, target) : null;
+  document.getElementById('final-exam-score').textContent = goal?.headline || goal?.note || 'เลือกเกรดเพื่อดูคะแนนปลายภาคที่ต้องทำ';
+  document.getElementById('final-exam-info').textContent = goal?.headline ? `เพื่อให้ถึงเกรด ${target}` : '';
+}
+
+function showFinalGoal(subject, grade, fromTargets = false) {
+  if (!subject || !GRADES.includes(grade)) return;
+  if (document.documentElement.classList.contains('hide-grades')) {
+    toast('เปิดการแสดงเกรดในการตั้งค่าก่อนดูเป้าหมายคะแนน', true);
+    return;
+  }
+  const goal = finalGoalFor(subject, grade);
+  document.getElementById('score-goal-subtitle').textContent = `${subject.name} · เป้าหมาย ${grade}`;
+  document.getElementById('score-goal-label').textContent = goal.label;
+  document.getElementById('score-goal-value').textContent = goal.value;
+  document.getElementById('score-goal-note').textContent = goal.note;
+  document.getElementById('score-goal-back').textContent = fromTargets ? 'เป้าหมาย' : 'รายวิชา';
+  document.getElementById('score-goal-course').onclick = () => {
+    closeModal('score-goal-modal');
+    if (fromTargets) switchView('subject', subject.id);
+    selectedFinalTarget = grade;
+    updateFinalCalc();
+  };
+  openModal('score-goal-modal');
+}
+window.openTargetCourse = (id, grade) => {
+  const subject = getSubjects().find(course => course.id === id);
+  if (GRADES.includes(grade)) showFinalGoal(subject, grade, true);
+  else if (subject) switchView('subject', id);
+};
+
+const categoryPoints = category => {
+  let total = 0;
+  let earned = 0;
+  for (const item of category.items) {
+    const weight = Number(item.weight) || 0;
+    total += weight;
+    if (item.locked && item.score !== '') earned += Number(item.score) / (Number(item.maxScore) || 100) * weight;
+  }
+  return `${earned.toFixed(1)} / ${total}%`;
+};
+
+const SCORE_ICONS = {
+  assignment: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m4 16 11-11 4 4L8 20H4zM14 6l4 4"/></svg>',
+  midterm: UI_ICONS.book,
+  final: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4m8-4v4M4 10h16m-12 4h4"/></svg>'
+};
+const renderCategories = () => {
+  const subject = getSubject();
+  const container = document.getElementById('categories-container');
+  const expanded = new Set([...container.querySelectorAll('details[open]')].map(section => section.dataset.cid));
+  container.innerHTML = subject.categories.map(category => `
+    <details class="cat-box" data-cid="${category.id}" data-type="${category.type}"${expanded.has(String(category.id)) ? ' open' : ''}>
+      <summary class="cat-header">
+        <span class="subject-list-icon">${SCORE_ICONS[category.type] || SCORE_ICONS.assignment}</span>
+        <span class="cat-title"><strong>${escapeHTML(category.name)}</strong><small><span class="cat-stat-val grade-letter">${categoryPoints(category)}</span> · ${category.items.length} รายการ</small></span>
+        ${UI_ICONS.chevron}
+      </summary>
+      <div class="score-item-list">
+        ${category.items.map(item => `<button type="button" class="score-item" data-score-id="${item.id}">
+          <span><strong>${escapeHTML(item.name || 'รายการคะแนน')}</strong>
+          <small>${item.deadline ? dateLabel(item.deadline + 'T00:00:00+07:00') : 'ยังไม่มีกำหนดส่ง'}${item.locked ? '' : ' · ไม่นับคะแนน'}</small></span>
+          <span class="grade-letter">${item.score === '' ? '–' : item.score} / ${item.maxScore}</span>${UI_ICONS.chevron}
+        </button>`).join('')}
+        <button type="button" class="btn btn-outline" data-score-id="">${UI_ICONS.plus} เพิ่มรายการคะแนน</button>
+      </div>
+    </details>`).join('');
+};
+document.getElementById('categories-container').addEventListener('click', event => {
+  const button = event.target.closest('[data-score-id]');
+  if (button) openScoreEditor(Number(button.closest('.cat-box').dataset.cid), Number(button.dataset.scoreId) || null);
+});
+
+const scoreForm = document.getElementById('score-editor-form');
+const scoreFeedback = document.getElementById('score-editor-feedback');
+const scoreDelete = document.getElementById('score-item-delete');
+const scoreFields = {
+  name:document.getElementById('score-item-name'),
+  score:document.getElementById('score-item-earned'),
+  maxScore:document.getElementById('score-item-max'),
+  weight:document.getElementById('score-item-weight'),
+  deadline:document.getElementById('score-item-deadline'),
+  locked:document.getElementById('score-item-locked')
+};
+const courseTermId = () => isDraftSubject() ? subjectDraft.termId : currentTermId;
+const captureCourse = () => ({ owner:dataKey(), termId:courseTermId(), subjectId:getSubject()?.id });
+const currentCourse = context => context && dataKey() === context.owner && courseTermId() === context.termId &&
+  getSubject()?.id === context.subjectId ? getSubject() : null;
+const saveCourseChange = () => {
+  bustCache();
+  if (isDraftSubject()) return true;
+  return saveData();
+};
+const refreshSubject = (selector) => {
+  renderSubjectDetail();
+  if (selector) document.querySelector(selector)?.focus({preventScroll:true});
+};
+let scoreEditing;
+const openScoreEditor = (categoryId, itemId = null) => {
+  const subject = getSubject();
+  if (document.documentElement.classList.contains('hide-grades')) {
+    toast('เปิดการแสดงเกรดในการตั้งค่าก่อนแก้ไขคะแนน', true);
+    return;
+  }
+  const category = subject?.categories.find(entry => entry.id === categoryId);
+  const item = category?.items.find(entry => entry.id === itemId);
+  if (!category || (itemId && !item)) return;
+  scoreEditing = { ...captureCourse(), categoryId, itemId, baseline:item && JSON.stringify(item) };
+  const total = subject.categories.flatMap(entry => entry.items).reduce((sum, entry) => sum + Number(entry.weight || 0), 0);
+  const values = item || { name:'', score:'', maxScore:100, weight:Math.max(0,Math.min(10,100-total)), deadline:'', locked:true };
+  for (const [key, input] of Object.entries(scoreFields)) {
+    if (key === 'locked') input.checked = values[key];
+    else input.value = values[key];
+  }
+  document.getElementById('subject-score-editor-subtitle').textContent = [subject.name || 'รายวิชาใหม่', subject.regCode].filter(Boolean).join(' · ');
+  document.getElementById('score-editor-categories').querySelectorAll('label').forEach(label => label.remove());
+  document.getElementById('score-editor-categories').insertAdjacentHTML('beforeend', subject.categories.map(entry =>
+    `<label><input type="radio" name="category" value="${entry.id}"${entry.id === categoryId ? ' checked' : ''}><span>${escapeHTML(entry.name.replace(/^สอบ/, ''))}</span></label>`
+  ).join(''));
+  scoreForm.querySelector('details').open = false;
+  scoreDelete.hidden = !item;
+  scoreFeedback.textContent = '';
+  openModal('subject-score-editor');
+};
+scoreForm.addEventListener('submit', event => {
+  event.preventDefault();
+  const subject = currentCourse(scoreEditing);
+  if (!subject) { scoreFeedback.textContent = 'รายวิชาเปลี่ยนไป กรุณาเปิดแบบฟอร์มใหม่'; return; }
+  const origin = subject.categories.find(category => category.id === scoreEditing.categoryId);
+  const item = origin?.items.find(entry => entry.id === scoreEditing.itemId);
+  if (scoreEditing.itemId && (!item || JSON.stringify(item) !== scoreEditing.baseline)) {
+    scoreFeedback.textContent = 'รายการมีการเปลี่ยนแปลง กรุณาเปิดแก้ไขใหม่';
+    return;
+  }
+  const destination = subject.categories.find(category => category.id === Number(scoreForm.elements.category.value));
+  if (!destination) { scoreFeedback.textContent = 'เลือกหมวดคะแนนก่อนบันทึก'; return; }
+  if ((!item || destination !== origin) && destination.items.length >= 100) {
+    scoreFeedback.textContent = 'หมวดหนึ่งรองรับไม่เกิน 100 รายการ';
+    return;
+  }
+  const name = safeText(scoreFields.name.value,120).trim();
+  const score = scoreFields.score.value === '' ? '' : scoreFields.score.valueAsNumber;
+  const maxScore = scoreFields.maxScore.valueAsNumber;
+  const weight = scoreFields.weight.valueAsNumber;
+  const rest = subject.categories.flatMap(category => category.items).filter(entry => entry !== item)
+    .reduce((sum, entry) => sum + Number(entry.weight || 0), 0);
+  if (!name) { scoreFeedback.textContent = 'กรอกชื่อรายการก่อนบันทึก'; scoreFields.name.focus(); return; }
+  if (score !== '' && score > maxScore) { scoreFeedback.textContent = 'คะแนนที่ได้ต้องไม่เกินคะแนนเต็ม'; scoreFields.score.focus(); return; }
+  if (rest + weight > 100.001) { scoreFeedback.textContent = 'น้ำหนักคะแนนรวมต้องไม่เกิน 100%'; scoreFields.weight.focus(); return; }
+  const updated = {id:item?.id || generateId(), name, score, maxScore, weight, locked:scoreFields.locked.checked, deadline:scoreFields.deadline.value};
+  if (item && origin === destination) Object.assign(item, updated);
+  else {
+    if (item) origin.items = origin.items.filter(entry => entry !== item);
+    destination.items.push(updated);
+  }
+  if (isDraftSubject()) {
+    subject.entrySelected = true;
+    subject.quickMode = false;
+  }
+  const saved = saveCourseChange();
+  closeModal('subject-score-editor');
+  renderSubjectDetail();
+  const section = document.querySelector(`#categories-container [data-cid="${destination.id}"]`);
+  if (section) {
+    section.open = true;
+    section.querySelector(`[data-score-id="${updated.id}"]`)?.focus({preventScroll:true});
+  }
+  if (isDraftSubject()) updateDraftFeedback('เพิ่มคะแนนในแบบร่างแล้ว กดบันทึกรายวิชาเพื่อเก็บข้อมูล');
+  else if (saved) toast('บันทึกคะแนนแล้ว');
+});
+scoreDelete.addEventListener('click', () => {
+  const editing = scoreEditing;
+  showConfirm('ลบรายการคะแนน', 'ต้องการลบรายการนี้ออกจากวิชาหรือไม่?', 'delete', () => {
+    const subject = currentCourse(editing);
+    const category = subject?.categories.find(entry => entry.id === editing.categoryId);
+    const index = category?.items.findIndex(item => item.id === editing.itemId) ?? -1;
+    if (index < 0 || JSON.stringify(category.items[index]) !== editing.baseline) {
+      scoreFeedback.textContent = 'รายการมีการเปลี่ยนแปลง กรุณาเปิดแก้ไขใหม่';
+      return;
+    }
+    category.items.splice(index,1);
+    saveCourseChange();
+    closeModal('subject-score-editor');
+    refreshSubject(`#categories-container [data-cid="${category.id}"] summary`);
+  });
+});
+
+const gradeEditor = document.getElementById('subject-grade-editor');
+const gradeCommit = document.getElementById('btn-commit-grade');
+const gradeMode = document.getElementById('quick-toggle');
+let gradeEditing;
+let selectedGrade;
+const renderGradeEditor = () => {
+  gradeEditor.querySelectorAll('[data-grade]').forEach(button => {
+    const selected = button.dataset.grade === selectedGrade;
+    button.classList.toggle('active', selected);
+    button.setAttribute('aria-pressed', String(selected));
+  });
+  const canSave = gradeMode.checked ? !!selectedGrade : true;
+  const preview = document.getElementById('grade-editor-reaction');
+  preview.hidden = !gradeMode.checked || !gradeReactions[selectedGrade];
+  preview.innerHTML = preview.hidden ? '' : gradeReactionCard(selectedGrade, 'ตัวอย่างก่อนบันทึก');
+  gradeCommit.disabled = !canSave;
+  gradeCommit.textContent = gradeMode.checked ? `บันทึกเกรด${selectedGrade ? ' ' + selectedGrade : ''}` : 'ใช้คะแนนย่อย';
+};
+const openGradeEditor = () => {
+  const subject = getSubject();
+  if (!subject) return;
+  if (document.documentElement.classList.contains('hide-grades')) { toast('เปิดการแสดงเกรดในการตั้งค่าก่อนแก้ไข', true); return; }
+  gradeEditing = captureCourse();
+  selectedGrade = subject.quickGrade;
+  gradeMode.checked = true;
+  document.getElementById('subject-grade-editor-subtitle').textContent = subject.name || 'รายวิชาใหม่';
+  gradeEditor.querySelector('details').open = selectedGrade === 'W';
+  document.getElementById('qg-btns-container').innerHTML = GRADES.map(letter =>
+    `<button type="button" class="qg-btn" data-grade="${letter}" aria-pressed="false">${letter}</button>`).join('');
+  renderGradeEditor();
+  openModal('subject-grade-editor');
+};
+gradeEditor.addEventListener('click', event => {
+  const button = event.target.closest('button[data-grade]');
+  if (!button) return;
+  gradeMode.checked = true;
+  selectedGrade = button.dataset.grade;
+  renderGradeEditor();
+});
+gradeMode.addEventListener('change', renderGradeEditor);
+gradeCommit.addEventListener('click', () => {
+  const subject = currentCourse(gradeEditing);
+  if (!subject) { toast('รายวิชาเปลี่ยนไป กรุณาเปิดแบบฟอร์มใหม่',true); return; }
+  if (document.documentElement.classList.contains('hide-grades')) { closeModal('subject-grade-editor'); return; }
+  if (gradeMode.checked && !selectedGrade) return;
+  subject.quickMode = gradeMode.checked;
+  if (gradeMode.checked) subject.quickGrade = selectedGrade;
+  if (isDraftSubject()) subject.entrySelected = true;
+  const saved = saveCourseChange();
+  closeModal('subject-grade-editor');
+  refreshSubject('#btn-open-grade');
+  if (isDraftSubject()) updateDraftFeedback(subject.quickMode
+    ? `เลือกเกรด ${selectedGrade} แล้ว กดบันทึกรายวิชาเพื่อเก็บข้อมูล`
+    : 'เลือกใช้คะแนนย่อยแล้ว');
+  if (!isDraftSubject() && saved) {
+    if (subject.quickMode && gradeReactions[selectedGrade]) showSavedGrade(subject, selectedGrade);
+    else toast(subject.quickMode ? 'บันทึกเกรดแล้ว' : 'เปลี่ยนเป็นโหมดคะแนนย่อยแล้ว');
+  }
+});
+document.getElementById('btn-open-grade').addEventListener('click',openGradeEditor);
+document.getElementById('btn-revise-saved-grade').addEventListener('click', () => {
+  closeModal('grade-saved-modal');
+  openGradeEditor();
+});
+
+const noteInput = document.getElementById('subj-note');
+const creditInput = document.getElementById('credit-editor-value');
+let noteEditing, creditEditing;
+document.getElementById('btn-subject-note').addEventListener('click', () => {
+  const subject = getSubject();
+  if (!subject) return;
+  noteEditing = captureCourse();
+  noteInput.value = subject.note || '';
+  document.getElementById('subject-note-editor-subtitle').textContent = subject.name || 'รายวิชาใหม่';
+  openModal('subject-note-editor');
+});
+document.getElementById('note-editor-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const subject = currentCourse(noteEditing);
+  if (!subject) { toast('รายวิชาเปลี่ยนไป กรุณาเปิดแบบฟอร์มใหม่',true); return; }
+  subject.note = safeText(noteInput.value,2000);
+  const saved = saveCourseChange();
+  closeModal('subject-note-editor');
+  if (saved && !isDraftSubject()) toast('บันทึกโน้ตแล้ว');
+});
+window.openCustomCredit = () => {
+  const subject = getSubject();
+  if (!subject) return;
+  creditEditing = captureCourse();
+  creditInput.value = subject.credits;
+  openModal('subject-credit-editor');
+};
+document.getElementById('credit-editor-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (!currentCourse(creditEditing)) { toast('รายวิชาเปลี่ยนไป กรุณาเปิดแบบฟอร์มใหม่',true); return; }
+  closeModal('subject-credit-editor');
+  window.updateCredit(creditInput.valueAsNumber);
+});
+
+const courseEditForm = document.getElementById('subject-edit-form');
+const courseEditName = document.getElementById('subject-edit-name');
+const courseEditCode = document.getElementById('subject-edit-code');
+const courseEditCredits = document.getElementById('subject-edit-credits');
+const courseEditFeedback = document.getElementById('subject-edit-feedback');
+const courseMetadata = ({ name, regCode, credits }) => ({name, regCode:regCode || '', credits});
+let courseEditing;
+
+document.getElementById('btn-edit-subject').addEventListener('click', () => {
+  const subject = getSubject();
+  if (!subject || isDraftSubject()) return;
+  const baseline = courseMetadata(subject);
+  courseEditing = {...captureCourse(), baseline};
+  courseEditName.value = baseline.name;
+  courseEditCode.value = baseline.regCode;
+  courseEditCredits.value = baseline.credits;
+  courseEditFeedback.textContent = '';
+  document.getElementById('subject-edit-term').textContent = termDescription(getTerm());
+  document.getElementById('subject-edit-scale-status').textContent = subject.customBoundaries ? 'ใช้เกณฑ์ของวิชานี้' : 'ใช้เกณฑ์มาตรฐาน';
+  openModal('subject-edit-modal');
+});
+courseEditForm.addEventListener('submit', event => {
+  event.preventDefault();
+  const subject = currentCourse(courseEditing);
+  if (!subject || JSON.stringify(courseMetadata(subject)) !== JSON.stringify(courseEditing.baseline)) {
+    courseEditFeedback.textContent = 'ข้อมูลวิชานี้เปลี่ยนระหว่างแก้ไข กรุณากลับไปเปิดฟอร์มใหม่';
+    return;
+  }
+  const name = safeText(courseEditName.value, 120);
+  if (!name) {
+    courseEditFeedback.textContent = 'กรุณากรอกชื่อวิชา';
+    courseEditName.focus();
+    return;
+  }
+  Object.assign(subject, {name, regCode:courseEditCode.value, credits:courseEditCredits.valueAsNumber});
+  if (!saveData({requireLocal:true})) {
+    Object.assign(subject, courseEditing.baseline);
+    courseEditFeedback.textContent = 'บันทึกข้อมูลไม่ได้ กรุณาลองอีกครั้ง';
+    return;
+  }
+  closeModal('subject-edit-modal');
+  renderSubjectDetail();
+  toast('บันทึกข้อมูลรายวิชาแล้ว');
+});
+for (const field of [courseEditCode, document.getElementById('subj-code-input')]) {
+  field.addEventListener('input', () => {
+    field.value = field.value.replace(/[^0-9]/g, '').slice(0, 12);
+    if (field.id === 'subj-code-input' && isDraftSubject()) subjectDraft.regCode = field.value;
+  });
+}
+document.getElementById('subj-name-input').addEventListener('input', event => {
+  if (isDraftSubject()) subjectDraft.name = safeText(event.target.value, 120);
+});
+const draftFeedback = document.getElementById('subject-draft-feedback');
+function updateDraftFeedback(message = '', error = false) {
+  draftFeedback.textContent = message;
+  draftFeedback.classList.toggle('draft-error', error);
+}
+document.querySelectorAll('[data-entry-mode]').forEach(button => button.addEventListener('click', () => {
+  if (!isDraftSubject()) return;
+  if (button.dataset.entryMode === 'grade') { openGradeEditor(); return; }
+  openScoreEditor(subjectDraft.categories[0].id);
+}));
+
+const saveSubjectButton = document.getElementById('btn-save-subject');
+const draftName = document.getElementById('subj-name-input');
+const draftCode = document.getElementById('subj-code-input');
+for (const field of [draftName, draftCode]) {
+  field.addEventListener('input', () => {
+    field.removeAttribute('aria-invalid');
+    if (draftFeedback.classList.contains('draft-error')) updateDraftFeedback();
+  });
+  field.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing || !isDraftSubject()) return;
+    event.preventDefault();
+    saveSubjectButton.click();
+  });
+}
+saveSubjectButton.addEventListener('click', () => {
+  if (!isDraftSubject()) return;
+  const name = safeText(draftName.value, 120);
+  const invalidField = !name ? draftName : draftCode.value && !/^\d{6,12}$/.test(draftCode.value) ? draftCode : null;
+  if (invalidField) {
+    updateDraftFeedback(invalidField === draftName ? 'กรุณากรอกชื่อวิชา' : 'รหัสวิชาต้องมีตัวเลข 6–12 หลัก', true);
+    invalidField.setAttribute('aria-invalid', 'true');
+    invalidField.focus();
+    return;
+  }
+  const term = appData.terms.find(entry => entry.id === subjectDraft.termId);
+  if (!term || term.subjects.length >= 500) {
+    updateDraftFeedback(term ? 'เทอมหนึ่งรองรับไม่เกิน 500 วิชา' : 'เทอมของแบบร่างถูกลบแล้ว กรุณาคัดลอกข้อมูลก่อนออกจากหน้านี้', true);
+    return;
+  }
+  const saved = normalizeSubject({...subjectDraft, name, regCode:draftCode.value});
+  const priorTerm = currentTermId;
+  const priorSelection = appData.currentTermId;
+  currentTermId = term.id;
+  term.subjects.push(saved);
+  if (!saveData({requireLocal:true})) {
+    term.subjects.pop();
+    currentTermId = priorTerm;
+    appData.currentTermId = priorSelection;
+    updateDraftFeedback('บันทึกในเครื่องไม่สำเร็จ แบบร่างยังอยู่ในหน้านี้ กรุณาลองอีกครั้ง', true);
+    return;
+  }
+  subjectDraft = null;
+  switchView('subject', saved.id);
+  const letter = scoreToGrade(calcSubject(saved).score, saved).letter;
+  if (isFinalized(saved) && gradeReactions[letter] && !document.documentElement.classList.contains('hide-grades')) showSavedGrade(saved, letter);
+  else toast('บันทึกวิชาแล้ว');
+});
+
+document.getElementById('btn-cancel-subject')?.addEventListener('click', () => window.switchView(window.prevView || 'subjects'));
+
+document.getElementById('btn-del-subject')?.addEventListener('click', () => {
+  const subject = currentCourse(courseEditing);
+  if (!subject) return;
+  showConfirm('ลบวิชา', `ลบวิชา "${subject.name}" หรือไม่?`, 'delete', () => {
+    if (!currentCourse(courseEditing)) return;
+    getTerm().subjects = getSubjects().filter(s => s.id !== subject.id);
+    currentSubjId = null;
+    saveData();
+    closeModal('subject-edit-modal');
+    switchView('subjects');
+    toast('ลบวิชาเรียบร้อย');
+  });
+});
+document.getElementById('btn-dup-subject')?.addEventListener('click', () => {
+  const s = currentCourse(courseEditing); if(!s) return;
+  if (getSubjects().length >= 500) { toast('เทอมหนึ่งรองรับไม่เกิน 500 วิชา', true); return; }
+  const copy = JSON.parse(JSON.stringify(s));
+  copy.id = generateId(); copy.name = s.name + ' (สำเนา)'; copy.quickGrade = null;
+  copy.categories.forEach(c => { c.id = generateId(); c.items.forEach(i => { i.id = generateId(); i.score = ''; }); });
+  getTerm().subjects.push(copy); saveData(); closeModal('subject-edit-modal'); switchView('subjects'); toast('คัดลอกวิชาเรียบร้อย');
+});
+window.startSubjectDraft = () => {
+  if (subjectDraft) return;
+  const id = generateId();
+  updateDraftFeedback();
+  draftName.removeAttribute('aria-invalid');
+  draftCode.removeAttribute('aria-invalid');
+  subjectDraft = { id, termId: getTerm().id, name: '', credits: 3, status: 'draft', categories: [{ id: generateId(), type: 'assignment', name: 'คะแนนเก็บ', items: [] }, { id: generateId(), type: 'midterm', name: 'สอบกลางภาค', items: [] }, { id: generateId(), type: 'final', name: 'สอบปลายภาค', items: [] }], note: '', quickMode: false, quickGrade: null };
+  switchView('subject', id);
+  document.getElementById('page-title').focus();
+};
+document.getElementById('btn-add-subject')?.addEventListener('click', window.startSubjectDraft);
+
+// Toggle Reorder Mode
+document.getElementById('btn-toggle-reorder')?.addEventListener('click', async () => {
+  window.subjectsReorderMode = true;
+  renderSubjectsList();
+  try {
+    await FEATURE_LIBRARIES.sortable();
+    if (currentView === 'subjects' && window.subjectsReorderMode) renderSubjectsList();
+  } catch {
+    // The up/down controls remain available offline and with a keyboard.
+  }
+});
+
+// Finish Reorder Mode
+document.getElementById('btn-reorder-subjects')?.addEventListener('click', () => {
+  window.subjectsReorderMode = false;
+  renderSubjectsList();
+  toast('บันทึกลำดับเรียบร้อย');
+});
+
+const renderTargetView = () => {
+  const subjects = getSubjects();
+  const currentTarget = appData.gpaTarget ?? 3.0;
+  const targetSummary = document.getElementById('target-summary-box');
+  let cGp = 0;
+  const rem = [];
+  subjects.forEach(s => {
+    if (s.quickMode && s.quickGrade && !Number.isFinite(GP[s.quickGrade])) return;
+    const r = calcSubject(s), g = scoreToGrade(r.score,s), cr = Number(s.credits)||0;
+    if (isFinalized(s) && g.gp != null) cGp += g.gp * cr; else if (cr > 0) rem.push(s);
+  });
+
+  const totalCr = subjects.filter(s => !(s.quickMode && s.quickGrade && !Number.isFinite(GP[s.quickGrade]))).reduce((sum, s) => sum + (parseFloat(s.credits)||0), 0);
+  const remCr = rem.reduce((sum, s) => sum + (parseFloat(s.credits)||0), 0);
+  
+  let reqGp = null, feasible = true;
+  if (remCr > 0) { reqGp = (currentTarget * totalCr - cGp) / remCr; if (reqGp > 4.0) feasible = false; if (reqGp < 0) reqGp = 0; }
+  
+  const mapGPtoLetter = gp => [...GRADES].reverse().find(g => GP[g] + 1e-9 >= gp) || 'A';
+  
+  document.getElementById('page-description').textContent = `${termDescription(getTerm())} · เหลือประเมิน ${remCr} หน่วยกิต`;
+  const goalCopy = reqGp === null ? (subjects.length ? 'ประเมินครบทุกวิชาแล้ว' : 'เพิ่มวิชาเพื่อคำนวณเกรดขั้นต่ำ') :
+    feasible ? `เกรดเฉลี่ยของวิชาที่เหลือต้องได้อย่างน้อย ${reqGp.toFixed(2)}` : 'เป้าหมายนี้ต้องใช้ GPA สูงกว่า 4.00';
+  targetSummary.innerHTML = `<div class="target-hero">
+    <div class="target-hero-label">GPA เป้าหมาย</div>
+    <div class="target-hero-number grade-letter">${currentTarget.toFixed(2)} <small>จาก 4.00</small></div>
+    <div class="target-hero-track grade-letter" aria-hidden="true"><span style="width:${currentTarget / 4 * 100}%"></span></div>
+    <div class="target-axis grade-letter" aria-hidden="true"><span>0.00</span><span>4.00</span></div>
+    <p class="target-hero-explanation grade-letter ${feasible ? '' : 'target-unreachable'}">${goalCopy}</p>
+    <button type="button" class="btn btn-outline target-edit-trigger" aria-label="แก้ไขเป้าหมาย" aria-haspopup="dialog" onclick="openTargetEditor()">แก้ไข</button>
+  </div>`;
+  const body = rem.length ? rem.map(subject => {
+    const required = feasible && reqGp !== null ? mapGPtoLetter(reqGp) : '–';
+    return `<button type="button" class="target-course" onclick="openTargetCourse(${Number(subject.id)}, '${required}')">
+      ${courseIcon(getSubjects().indexOf(subject))}
+      <span><strong>${escapeHTML(subject.name)}</strong><small>ขั้นต่ำจากเป้าหมาย GPA</small></span>
+      <span class="tag grade-letter ${required}">${required}</span>${UI_ICONS.chevron}
+    </button>`;
+  }).join('') : subjects.length ? '<p class="dashboard-empty">ประเมินผลครบทุกวิชาแล้ว</p>' :
+    emptyStateHTML('target', 'ยังไม่มีวิชาเรียน', 'เพิ่มวิชาก่อนเพื่อคำนวณเกรดขั้นต่ำ', '<button class="btn btn-accent" onclick="startSubjectDraft()">เพิ่มวิชาแรก</button>');
+  document.getElementById('target-list-container').innerHTML = `<div class="target-list">
+    <h2>เกรดขั้นต่ำที่ต้องทำ</h2>
+    <div class="target-course-list">${body}</div>
+    <p class="surface-callout"><span aria-hidden="true">ⓘ</span><span>คำนวณจากเกรดจริง คะแนนที่บันทึก และหน่วยกิตของแต่ละวิชา</span></p>
+  </div>`;
+};
+
+const targetEditInput = document.getElementById('target-edit-value');
+let targetOwner, targetTerm;
+window.openTargetEditor = () => {
+  targetOwner = dataKey();
+  targetTerm = currentTermId;
+  targetEditInput.value = Number(appData.gpaTarget ?? 3).toFixed(2);
+  document.getElementById('target-edit-subtitle').textContent = termDescription(getTerm());
+  openModal('target-edit-page');
+};
+document.getElementById('target-edit-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (!targetOwner || targetOwner !== dataKey() || targetTerm !== currentTermId) return;
+  appData.gpaTarget = targetEditInput.valueAsNumber;
+  saveData();
+  closeModal('target-edit-page');
+  renderTargetView();
+  document.querySelector('.target-edit-trigger')?.focus({preventScroll:true});
+});
+
+const getAllDeadlines = () => {
+  const all = []; getSubjects().forEach(s => { (s.categories || []).forEach(c => { c.items.forEach(i => { if (i.deadline) all.push({ dl: i.deadline, item: i.name||'งาน', subj: s.name, cat: c.name, sId: s.id }); }); }); });
+  return all.sort((a, b) => new Date(a.dl) - new Date(b.dl));
+};
+
+const analyticsTermSelect = document.getElementById('analytics-term-select');
+const analyticsPerformance = document.getElementById('analytics-performance');
+const analyticsCompare = document.getElementById('analytics-compare');
+const analyticsFormatGpa = value => value === null ? '–' : value.toFixed(2);
+const analyticsTermLabel = term => regTermKey(term) || term.name;
+const analyticsTickLabel = function(value) {
+  const label = Array.from(this.getLabelForValue(value));
+  return label.length > 14 ? label.slice(0, 13).join('') + '…' : label.join('');
+};
+
+analyticsTermSelect.addEventListener('change', () => {
+  const id = Number(analyticsTermSelect.value);
+  if (id === currentTermId || !appData.terms.some(term => term.id === id)) return;
+  currentTermId = id;
+  currentSubjId = null;
+  saveData();
+  const route = new URLSearchParams({view:'analytics',term:String(id)});
+  history.replaceState(null, '', '#' + route.toString());
+  renderApp();
+});
+
+document.getElementById('analytics-privacy-button').addEventListener('click', () =>
+  document.getElementById('btn-hide-grades-settings').click());
+
+const analyticsTooltip = () => ({
+  ...chartTooltip(document.documentElement.dataset.theme === 'dark'),
+  backgroundColor:chartCssColor('--paper','#fffefa'),
+  titleColor:chartCssColor('--ink','#182f29'),
+  bodyColor:chartCssColor('--ink2','#566a60'),
+  borderColor:chartCssColor('--glass-border','#dadfd3')
+});
+
+const analyticsFinalGrades = term => term.subjects.filter(isFinalized).map(subject => ({
+  subject,
+  grade:scoreToGrade(calcSubject(subject).score, subject)
+}));
+
+const renderAnalyticsChart = (id, key, config, emptyMessage) => {
+  const canvas = document.getElementById(id);
+  chartInstances[key]?.destroy();
+  delete chartInstances[key];
+  if (!config || typeof Chart !== 'function') {
+    renderChartEmptyState(canvas, config ? 'กราฟยังไม่พร้อม ดูตัวเลขจากสรุปรายเทอมได้' : emptyMessage);
+    return;
+  }
+  renderChartEmptyState(canvas);
+  chartInstances[key] = new Chart(canvas, config);
+};
+
+const renderAnalyticsRadar = () => {
+  const term = getTerm();
+  const values = analyticsFinalGrades(term).map(({grade}) => grade.gp * 25);
+  const termGpa = calcTermGPA(term).gpa;
+  const terms = chronologicalTerms(appData.terms);
+  const previous = terms.slice(0, terms.indexOf(term)).reverse()
+    .map(previousTerm => calcTermGPA(previousTerm).gpa).find(value => value !== null);
+  const canDraw = values.length >= 2 && termGpa !== null;
+  document.getElementById('analytics-radar-caption').hidden = !canDraw || typeof Chart !== 'function';
+  const average = values.reduce((sum, value) => sum + value, 0) / (values.length || 1);
+  const spread = Math.sqrt(values.reduce((sum, value) => sum + (value - average) ** 2, 0) / (values.length || 1));
+  const accent = chartCssColor('--chart-accent','#235744');
+  const ink = chartCssColor('--ink2','#566a60');
+  const grid = chartCssColor('--chart-grid','#dde3d8');
+
+  renderAnalyticsChart('analytics-radar-performance','radar', canDraw ? {
+    type:'radar',
+    data:{
+      labels:['GPA เทอมนี้','ความสม่ำเสมอ','การพัฒนา','หน่วยกิตสะสม','เกรด A / B+'],
+      datasets:[{label:'ผลการเรียน',data:[
+        termGpa * 25, Math.max(0,100 - spread * 2),
+        previous === undefined ? null : Math.max(0,Math.min(100,(termGpa - previous) * 25 + 50)),
+        Math.min(100,calcCumGPA().credits / 120 * 100), values.filter(value => value >= 87.5).length / values.length * 100
+      ],borderColor:accent,backgroundColor:chartCssColor('--chart-area','#23574418'),pointBackgroundColor:accent,borderWidth:2}]
+    },
+    options:{
+      responsive:true, maintainAspectRatio:false, animation:false,
+      scales:{r:{min:0,max:100,grid:{color:grid},angleLines:{color:grid},ticks:{stepSize:25,color:ink,backdropColor:'transparent'},pointLabels:{color:ink,font:{size:10}}}},
+      plugins:{legend:{display:false},tooltip:{...analyticsTooltip(),callbacks:{label:context => context.parsed.r.toFixed(1)+'%'}}}
+    }
+  } : null, 'ต้องมีผลจริงอย่างน้อย 2 วิชาในเทอมนี้ก่อนแสดงกราฟ');
+};
+
+const renderAnalyticsComparison = () => {
+  const terms = chronologicalTerms(appData.terms);
+  const results = terms.map(term => calcTermGPA(term));
+  const accent = chartCssColor('--chart-accent','#235744');
+  const ink = chartCssColor('--ink2','#566a60');
+  const canCompare = results.filter(result => result.gpa !== null).length >= 2;
+  const axisTicks = { color:ink, maxRotation:0, autoSkip:true, maxTicksLimit:5, callback:analyticsTickLabel };
+  renderAnalyticsChart('analytics-chart-compare','compare', canCompare ? {
+    type:'bar',
+    data:{
+      labels:terms.map(analyticsTermLabel),
+      datasets:[
+        {label:'GPA',data:results.map(result => result.gpa),backgroundColor:accent,borderRadius:5},
+        {label:'หน่วยกิต',data:results.map(result => result.gpa === null ? null : result.credits),backgroundColor:chartCssColor('--analytics-credit-chart','#9eae72'),borderRadius:5,yAxisID:'credits'}
+      ]
+    },
+    options:{
+      responsive:true, maintainAspectRatio:false, animation:false,
+      interaction:{mode:'index',intersect:false},
+      scales:{
+        x:{grid:{display:false},ticks:axisTicks},
+        y:{min:0,max:4,grid:{color:chartCssColor('--chart-grid','#dde3d8')},ticks:{color:ink,stepSize:1}},
+        credits:{position:'right',beginAtZero:true,grid:{display:false},ticks:{color:ink}}
+      },
+      plugins:{legend:{labels:{color:ink,boxWidth:10,boxHeight:10}},tooltip:analyticsTooltip()}
+    }
+  } : null, 'ต้องมี GPA อย่างน้อย 2 เทอมก่อนจึงจะเปรียบเทียบได้');
+};
+
+[
+  [analyticsPerformance, renderAnalyticsRadar],
+  [analyticsCompare, renderAnalyticsComparison]
+].forEach(([details, draw]) => details.addEventListener('toggle', () => {
+  if (details.open && currentView === 'analytics' && !document.documentElement.classList.contains('hide-grades')) draw();
+}));
+
+const renderAnalytics = () => {
+  if (document.documentElement.classList.contains('hide-grades')) {
+    for (const key of ['gpaTrend','radar','compare']) {
+      chartInstances[key]?.destroy();
+      delete chartInstances[key];
+    }
+    return;
+  }
+
+  const term = getTerm();
+  const current = calcTermGPA(term);
+  const cumulative = calcCumGPA();
+  const terms = chronologicalTerms(appData.terms);
+  const options = terms.map(item => new Option(analyticsTermLabel(item), String(item.id), false, item.id === currentTermId));
+  analyticsTermSelect.replaceChildren(...options);
+  document.getElementById('stat-cum-gpa').textContent = analyticsFormatGpa(cumulative.gpa);
+  document.getElementById('stat-cum-credits').textContent = cumulative.gpa === null ? 'ยังไม่มีผลที่ใช้คำนวณ' : cumulative.credits + ' หน่วยกิตที่คิด GPA';
+  document.getElementById('analytics-term-gpa').textContent = analyticsFormatGpa(current.gpa);
+  document.getElementById('analytics-term-credits').textContent = current.gpa === null ? 'ยังไม่มีผลที่ใช้คำนวณ' : current.credits + ' หน่วยกิตที่คิด GPA';
+
+  const termGrades = analyticsFinalGrades(term);
+  const totals = new Map();
+  for (const {grade} of termGrades) totals.set(grade.letter, (totals.get(grade.letter) || 0) + 1);
+  const bands = ['#276650','#528367','#77934e','#b2bd76','#d2bd73','#d2a467','#bc855f','#a64f48'];
+  const segments = GRADES.flatMap((grade,index) => totals.has(grade) ? [{grade,count:totals.get(grade),color:bands[index]}] : []);
+  document.getElementById('analytics-grade-overview').innerHTML = segments.length ? `
+    <div class="analytics-segments" aria-hidden="true">${segments.map(({count,color}) => `<span style="flex:${count};background:${color}"></span>`).join('')}</div>
+    <ul class="analytics-grades-list">${segments.map(({grade,count,color}) => `<li><span class="analytics-grade-dot" style="background:${color}" aria-hidden="true"></span><strong>${grade}</strong><span>${count} วิชา</span></li>`).join('')}</ul>
+  ` : '<p class="analytics-empty">ยังไม่มีเกรดจริงสำหรับเทอมนี้</p>';
+
+  const excluded = term.subjects.filter(subject => subject.quickMode && subject.quickGrade && GP[subject.quickGrade] == null).length;
+  const pending = term.subjects.length - termGrades.length - excluded;
+  document.getElementById('analytics-grade-note').textContent = [
+    pending > 0 ? `รอผลจริง ${pending} วิชา` : '',
+    excluded > 0 ? `ผลที่ไม่นับ GPA ${excluded} วิชา` : ''
+  ].filter(Boolean).join(' · ');
+
+  const ranked = [...termGrades].sort((a,b) => b.grade.gp - a.grade.gp);
+  const best = ranked[0], lowest = ranked.at(-1);
+  document.getElementById('analytics-best-worst').innerHTML = best ? `
+    <div class="analytics-highlights">
+      ${[ ['เกรดสูงสุด',best], ...(lowest.grade.gp !== best.grade.gp ? [['ควรทบทวน',lowest]] : []) ].map(([label,{subject,grade}]) => `
+        <button type="button" class="analytics-course" onclick="switchView('subject',${Number(subject.id)})">
+          <span><small>${label}</small><strong>${escapeHTML(subject.name)}</strong></span><span class="tag ${grade.letter}">${grade.letter}</span>${UI_ICONS.chevron}
+        </button>`).join('')}
+    </div>` : '<p class="analytics-empty">เพิ่มเกรดจริงเพื่อดูสรุปรายวิชา</p>';
+
+  const allGrades = appData.terms.flatMap(analyticsFinalGrades);
+  const termValues = appData.terms.map(item => calcTermGPA(item).gpa).filter(value => value !== null);
+  const count = allGrades.length;
+  document.getElementById('analytics-grade-dist').innerHTML = count ? `
+    <div class="analytics-metrics">
+      ${statMiniCard('accent','เกรดเฉลี่ยต่อวิชา',(allGrades.reduce((sum,entry) => sum + entry.grade.gp,0) / count).toFixed(2),`จาก ${count} วิชาที่มีผลจริง`)}
+      ${statMiniCard('green','เกรด C ขึ้นไป',(allGrades.filter(entry => entry.grade.gp >= 2).length / count * 100).toFixed(0)+'%',`จาก ${count} วิชาที่มีผลจริง`)}
+      ${statMiniCard('accent','เกรด A / B+',(allGrades.filter(entry => entry.grade.gp >= 3.5).length / count * 100).toFixed(0)+'%',`จาก ${count} วิชาที่มีผลจริง`)}
+      ${termValues.length ? statMiniCard('neutral','GPA สูงสุด / ต่ำสุด',Math.max(...termValues).toFixed(2)+' / '+Math.min(...termValues).toFixed(2),'เฉพาะเทอมที่มี GPA') : ''}
+    </div>` : '';
+
+  document.getElementById('analytics-term-table').innerHTML = `
+    <div class="analytics-table"><table><thead><tr><th scope="col">เทอม</th><th scope="col">GPA</th><th scope="col">หน่วยกิต</th></tr></thead>
+    <tbody>${terms.map(item => {
+      const result = calcTermGPA(item);
+      return `<tr${item.id === currentTermId ? ' class="analytics-table-selected"' : ''}><th scope="row">${escapeHTML(analyticsTermLabel(item))}</th><td>${analyticsFormatGpa(result.gpa)}</td><td>${result.credits}</td></tr>`;
+    }).join('')}</tbody></table></div>`;
+
+  renderGpaTrend('analytics-gpa-trend','gpaTrend', {tooltip:analyticsTooltip(),spanGaps:false,xTick:analyticsTickLabel,emptyMessage:'กราฟจะแสดงเมื่อมีผลการเรียนที่ใช้คำนวณ GPA'});
+  if (analyticsPerformance.open) renderAnalyticsRadar();
+  if (analyticsCompare.open) renderAnalyticsComparison();
+};
+
+const termDirectory = document.getElementById('settings-term-list');
+const renderSettingsTerms = () => {
+  termDirectory.innerHTML = [...appData.terms].reverse().map(term => {
+    const current = term.id === currentTermId;
+    const credits = term.subjects.reduce((sum, subject) => sum + Number(subject.credits), 0);
+    return `<button type="button" class="settings-row" data-select-term="${term.id}"${current ? ' aria-current="true"' : ''}>
+      <span class="settings-row-icon">${UI_ICONS.calendar}</span>
+      <span class="settings-row-label">${escapeHTML(term.regTermKey || term.name)}<small>${current ? 'กำลังดู · ' : ''}${credits} หน่วยกิต</small></span>
+      ${current ? UI_ICONS.check : UI_ICONS.chevron}
+    </button>`;
+  }).join('');
+  const noOtherTerm = appData.terms.length <= 1;
+  document.getElementById('btn-delete-term').disabled = noOtherTerm;
+  document.getElementById('settings-delete-term-detail').textContent = noOtherTerm ? 'ต้องมีอย่างน้อยหนึ่งเทอม' : 'ตรวจรายการก่อนยืนยัน';
+};
+termDirectory.addEventListener('click', event => {
+  const button = event.target.closest('[data-select-term]');
+  if (!button) return;
+  const id = Number(button.dataset.selectTerm);
+  if (!appData.terms.some(term => term.id === id)) return;
+  currentTermId = id;
+  currentSubjId = null;
+  saveData();
+  closeModal('settings-term-page');
+  switchView('dashboard');
+  playTermChangeAnimation();
+});
+
+// ─── CONTROL CENTER ACTIONS ───
+document.getElementById('btn-add-term')?.addEventListener('click', () => { showPrompt('เพิ่มเทอมใหม่', 'กรุณาตั้งชื่อเทอมใหม่', 'add', '', (val) => { if (val && val.trim()) { if(appData.terms.length>=50){toast('รองรับไม่เกิน 50 เทอม',true);return;} const id = generateId(); appData.terms.push({ id, name: val.trim(), subjects: [] }); currentTermId = id; saveData(); renderApp(); toast('เพิ่มเทอมใหม่เรียบร้อย'); } }); });
+document.getElementById('btn-rename-term')?.addEventListener('click', () => { const t = getTerm(); showPrompt('แก้ไขชื่อเทอม', 'เปลี่ยนชื่อสำหรับเทอมปัจจุบัน', 'edit', t.name, (val) => { if (val && val.trim()) { t.name = val.trim(); saveData(); renderApp(); toast('เปลี่ยนชื่อเรียบร้อย'); } }); });
+document.getElementById('btn-delete-term')?.addEventListener('click', () => { if (appData.terms.length <= 1) { toast('ไม่สามารถลบเทอมสุดท้ายได้', true); return; } showConfirm('ลบเทอม', `ลบเทอม "${getTerm().name}" และรายวิชาทั้งหมดข้างในใช่หรือไม่?`, 'delete', () => { appData.terms = appData.terms.filter(t => t.id !== currentTermId); currentTermId = appData.terms[0].id; currentSubjId = null; saveData(); closeModal('settings-term-page'); switchView('dashboard'); toast('ลบเทอมเรียบร้อย'); }); });
+
+// ─── LOCAL SAVE / RESTORE ───
+document.getElementById('btn-backup').addEventListener('click', () => {
+  document.getElementById('backup-export-preview').innerHTML =
+    `<strong>${appData.terms.length} เทอม</strong><span>${appData.terms.reduce((count,term) => count + term.subjects.length,0)} วิชา · ไฟล์ JSON</span>`;
+  document.getElementById('backup-export-feedback').textContent = '';
+  openModal('backup-export-modal');
+});
+document.getElementById('backup-export-download').addEventListener('click', () => {
+  downloadBackup();
+  document.getElementById('backup-export-feedback').textContent = 'ส่งไฟล์สำรองไปยังรายการดาวน์โหลดแล้ว';
+});
+const preserveCurrent = () => { const key=dataKey();if(!key)return false;return storageSet(key+':recovery',JSON.stringify(appData)); };
+const mergeImported = imported => {
+  let combined;try{combined=normalizeAppData({...appData,calendar:imported.calendar || appData.calendar,terms:[...appData.terms,...imported.terms],currentTermId});}catch{toast('รวมข้อมูลไม่ได้ จำนวนเทอมหรือวิชาเกินที่รองรับ',true);return;}
+  if(!preserveCurrent()){toast('เก็บสำเนาชุดเดิมไม่ได้ กรุณาส่งออกก่อนนำเข้า',true);return;}
+  applyData(combined);saveData();switchView('dashboard');toast('นำเข้าเป็นเทอมใหม่แล้ว ข้อมูลเดิมยังอยู่');
+};
+document.getElementById('btn-restore')?.addEventListener('click',()=>document.getElementById('backup-upload').click());
+document.getElementById('backup-upload')?.addEventListener('change',async e=>{
+  const f=e.target.files[0];e.target.value='';if(!f)return;
+  if(f.size>2000000){toast('ไฟล์สำรองต้องไม่เกิน 2 MB',true);return;}
+  try{
+    const imported=normalizeAppData(JSON.parse(await f.text()));
+    const count=imported.terms.reduce((a,t)=>a+t.subjects.length,0);
+    showConfirm('นำเข้าไฟล์สำรอง',`พบ ${imported.terms.length} เทอม ${count} วิชา ต้องการนำเข้าเป็นเทอมใหม่โดยเก็บข้อมูลเดิมไว้หรือไม่?`,'add',()=>mergeImported(imported));
+  }catch{toast('ไฟล์ข้อมูลไม่ถูกต้องหรือเกินจำนวนที่รองรับ ข้อมูลเดิมไม่เปลี่ยนแปลง',true);}
+});
+document.getElementById('btn-import-guest')?.addEventListener('click',()=>{
+  if(storageGet('guest_mode')==='true'){toast('เข้าสู่ระบบ Google ก่อนนำเข้าข้อมูล Guest',true);return;}
+  try{const raw=storageGet('st_data:guest');if(!raw){toast('ไม่มีข้อมูล Guest ในเครื่องนี้');return;}const data=normalizeAppData(JSON.parse(raw));
+    showConfirm('นำเข้าข้อมูล Guest',`เพิ่ม ${data.terms.length} เทอมจาก Guest เข้าบัญชีนี้หรือไม่? ข้อมูล Guest เดิมจะยังอยู่`,'add',()=>mergeImported(data));
+  }catch{toast('ข้อมูล Guest อ่านไม่ได้',true);}
+});
+document.getElementById('btn-recovery')?.addEventListener('click',()=>{
+  const key=dataKey(),raw=key&&storageGet(key+':recovery');if(!raw){toast('ยังไม่มีสำเนาก่อนการนำเข้าหรือแก้ข้อมูลขัดแย้ง');return;}
+  try{downloadBackup(JSON.parse(raw),'UniGrade_Recovery');}catch{toast('อ่านสำเนากู้คืนไม่สำเร็จ',true);}
+});
+const studentProfileName = document.getElementById('student-profile-name');
+let profileEditOwner;
+window.openStudentProfile = () => {
+  profileEditOwner = dataKey();
+  studentProfileName.value = appData.profileName || (storageGet('guest_mode') !== 'true' && auth?.currentUser?.displayName) || '';
+  openModal('settings-profile-page');
+};
+document.getElementById('student-profile-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (!profileEditOwner || profileEditOwner !== dataKey()) return;
+  appData.profileName = safeText(studentProfileName.value,80).trim();
+  const saved = saveData();
+  renderProfile(auth?.currentUser);
+  closeModal('settings-profile-page');
+  if (saved) toast('บันทึกโปรไฟล์แล้ว');
+});
+document.getElementById('btn-reset-profile-picture').addEventListener('click', () => {
+  if (profileEditOwner !== dataKey()) return;
+  appData.userProfilePic = null;
+  saveData();
+  renderProfile(auth?.currentUser);
+  closeModal('settings-profile-picture');
+});
+
+document.getElementById('profile-upload')?.addEventListener('change',async e=>{
+  const f=e.target.files[0];e.target.value='';if(!f)return;
+  const owner = dataKey();
+  if (!owner) return;
+  if(!['image/png','image/jpeg','image/webp'].includes(f.type)||f.size>5000000){toast('เลือกรูป PNG, JPEG หรือ WebP ขนาดไม่เกิน 5 MB',true);return;}
+  const url=URL.createObjectURL(f);
+  try{
+    const image=new Image();image.src=url;await image.decode();
+    if (owner !== dataKey()) return;
+    if(image.width*image.height>25000000)throw new Error('large image');
+    const canvas=document.createElement('canvas');canvas.width=canvas.height=192;const ctx=canvas.getContext('2d');
+    const edge=Math.min(image.width,image.height);ctx.drawImage(image,(image.width-edge)/2,(image.height-edge)/2,edge,edge,0,0,192,192);
+    appData.userProfilePic=canvas.toDataURL('image/webp',.8);
+    const saved = saveData();
+    renderProfile(auth?.currentUser);
+    if (activeModal?.id === 'settings-profile-picture') closeModal(activeModal.id);
+    if (saved) toast('อัปเดตรูปโปรไฟล์แล้ว');
+  }catch{toast('เปิดรูปนี้ไม่ได้ กรุณาเลือกรูปอื่น',true);}finally{URL.revokeObjectURL(url);}
+});
+
+// ─── PDF report ───
+let pdfTerm;
+let pdfBusy = false;
+const pdfWrap = document.getElementById('pdf-export-wrap');
+const pdfFeedback = document.getElementById('pdf-export-feedback');
+const pdfDownload = document.getElementById('pdf-export-download');
+const pdfPrint = document.getElementById('pdf-export-print');
+const pdfName = document.getElementById('pdf-export-name');
+const pdfGrades = document.getElementById('pdf-export-grades');
+const reportArt = 'assets/nual-gpa-book.webp';
+const updatePdfActions = () => {
+  pdfDownload.hidden = !navigator.onLine;
+  pdfDownload.disabled = pdfBusy || !pdfTerm?.subjects.length;
+  pdfPrint.disabled = pdfBusy || !pdfTerm?.subjects.length;
+};
+const updatePdfPreview = () => {
+  if (!pdfTerm) return;
+  document.getElementById('pdf-export-preview').innerHTML = `<div>
+    <strong>${escapeHTML(pdfTerm.name)}</strong>
+    <span>${pdfTerm.subjects.length} วิชา · PDF ขนาด A4</span>
+    <small>${pdfGrades.checked ? 'รวมคะแนน เกรด และ GPA' : 'รายชื่อวิชาและหน่วยกิต'}${pdfName.checked ? ' · แสดงชื่อเจ้าของ' : ''}</small>
+  </div><img src="${reportArt}" width="72" height="64" alt="">`;
+};
+document.getElementById('btn-export-pdf').addEventListener('click', () => {
+  pdfTerm = getTerm();
+  pdfName.checked = false;
+  pdfGrades.checked = !document.documentElement.classList.contains('hide-grades');
+  pdfFeedback.textContent = pdfTerm.subjects.length ? '' : 'เพิ่มรายวิชาก่อนส่งออกรายงาน';
+  updatePdfPreview();
+  updatePdfActions();
+  openModal('pdf-export-modal');
+});
+pdfName.addEventListener('change', updatePdfPreview);
+pdfGrades.addEventListener('change', updatePdfPreview);
+
+const captureReportSelection = () => ({
+  term:pdfTerm,
+  grades:pdfGrades.checked,
+  name:pdfName.checked ? document.getElementById('profile-name').textContent : '',
+  date:new Date().toLocaleDateString('th-TH',{dateStyle:'medium',timeZone:'Asia/Bangkok'}),
+  cumulative:pdfGrades.checked ? calcCumGPA().gpa : null
+});
+const reportAssetsReady = async () => {
+  const mascot = new Image();
+  mascot.src = reportArt;
+  await Promise.allSettled([document.fonts.ready, mascot.decode()]);
+};
+
+// Split using the measured print column so Thai word boundaries also survive raster export.
+function wrapReportText(element, width = element.clientWidth) {
+  const style = getComputedStyle(element);
+  const context = document.createElement('canvas').getContext('2d');
+  context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  const maxWidth = width - 5;
+  const segments = (value, granularity) => typeof Intl.Segmenter === 'function'
+    ? Array.from(new Intl.Segmenter('th', {granularity}).segment(value), part => part.segment)
+    : Array.from(value);
+  const words = segments(element.textContent, 'word').flatMap(word =>
+    context.measureText(word).width > maxWidth ? segments(word, 'grapheme') : [word]);
+  const lines = [];
+  let line = '';
+  for (const word of words) {
+    if (line.trim() && context.measureText(line + word).width > maxWidth) {
+      lines.push(line.trimEnd());
+      line = word.trimStart();
+    } else {
+      line += line ? word : word.trimStart();
+    }
+  }
+  lines.push(line.trimEnd());
+  if (lines.length > 1) element.innerHTML = lines.map(escapeHTML).join('<br>');
+}
+
+function preparePdfReport({term, grades, name, date, cumulative}) {
+  const termName = escapeHTML(term.name);
+  const courseCount = term.subjects.length;
+  const credits = term.subjects.reduce((total, course) => total + course.credits, 0);
+  const termGpa = grades ? calcTermGPA(term).gpa : null;
+  const metrics = [
+    ['รายวิชา', courseCount],
+    ['หน่วยกิตรวม', credits],
+    ...(grades ? [['GPA เทอมนี้', termGpa?.toFixed(2) ?? '–'], ['GPA สะสม', cumulative?.toFixed(2) ?? '–']] : [])
+  ];
+
+  const makePage = first => {
+    const page = document.createElement('article');
+    page.className = 'grade-report';
+    page.innerHTML = `<header class="grade-report-header">
+      <div class="grade-report-brand"><img src="assets/nual-head.webp" width="28" height="28" alt=""> UniGrade</div>
+      <div class="grade-report-date"><span>วันที่ออกรายงาน</span><strong>${escapeHTML(date)}</strong></div>
+    </header>
+    ${first ? `<div class="grade-report-hero">
+      <div><h1>สรุปผลการเรียน</h1><p data-report-wrap>${termName}</p>${name ? `<small data-report-wrap>${escapeHTML(name)}</small>` : ''}</div>
+      <img src="${reportArt}" width="108" height="96" alt="">
+    </div>
+    <dl class="grade-report-metrics">${metrics.map(([label,value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>`
+    : `<h1 class="grade-report-continued"><span data-report-wrap>${termName}</span><small>รายวิชา (ต่อ)</small></h1>`}
+    <h2>รายวิชา</h2>
+    <table><thead><tr><th scope="col">ชื่อรายวิชา</th><th scope="col">หน่วยกิต</th>${grades ? '<th scope="col">คะแนนสะสม</th><th scope="col">เกรด</th>' : ''}</tr></thead><tbody></tbody></table>
+    <footer><span>ตรวจผลการเรียนอย่างเป็นทางการกับมหาวิทยาลัย</span><strong></strong></footer>`;
+    pdfWrap.append(page);
+    page.querySelectorAll('[data-report-wrap]').forEach(element => wrapReportText(element));
+    return page;
+  };
+
+  pdfWrap.replaceChildren();
+  let page = makePage(true);
+  let body = page.querySelector('tbody');
+  for (const course of term.subjects) {
+    const row = document.createElement('tr');
+    let gradesHtml = '';
+    if (grades) {
+      const {score} = calcSubject(course);
+      const {letter} = scoreToGrade(score, course);
+      const isEstimate = !course.quickMode && letter !== '-' && !isFinalized(course);
+      const scoreLabel = course.quickMode || score === null ? '–' : score.toFixed(1);
+      const tone = isEstimate || letter === '-' ? 'neutral' : ['A','B+','B'].includes(letter) ? 'positive' : ['D','D+','F'].includes(letter) ? 'warm' : 'neutral';
+      gradesHtml = `<td>${scoreLabel}</td><td><span class="report-grade report-grade-${tone}">${letter === '-' ? '–' : escapeHTML(letter)}</span>${isEstimate ? '<small>คาดการณ์</small>' : ''}</td>`;
+    }
+    row.innerHTML = `<td><strong>${escapeHTML(course.name)}</strong>${course.regCode ? `<small>${escapeHTML(course.regCode)}</small>` : ''}</td><td>${course.credits}</td>${gradesHtml}`;
+    body.append(row);
+    wrapReportText(row.cells[0].querySelector('strong'), row.cells[0].clientWidth - 16);
+    if (page.scrollHeight > page.clientHeight && body.rows.length > 1) {
+      page = makePage(false);
+      body = page.querySelector('tbody');
+      body.append(row);
+    }
+  }
+  const pages = [...pdfWrap.children];
+  pages.forEach((item,index) => { item.querySelector('footer strong').textContent = `หน้า ${index + 1} / ${pages.length}`; });
+  return pages;
+}
+
+pdfDownload.addEventListener('click', async () => {
+  if (pdfDownload.disabled || pdfDownload.hidden) return;
+  pdfBusy = true;
+  updatePdfActions();
+  pdfFeedback.textContent = 'กำลังจัดหน้ารายงาน…';
+  const selection = captureReportSelection();
+  try {
+    const [html2pdf] = await Promise.all([FEATURE_LIBRARIES.html2pdf(), reportAssetsReady()]);
+    const pages = preparePdfReport(selection);
+    const opt = {
+      margin:10,
+      image:{type:'jpeg',quality:0.95},
+      html2canvas:{scale:2,backgroundColor:'#ffffff',logging:false},
+      jsPDF:{unit:'mm',format:'a4',orientation:'portrait',compress:true},
+      pagebreak:{mode:[]}
+    };
+    const pdf = await html2pdf().set(opt).from(pages[0]).toPdf().get('pdf');
+    for (const page of pages.slice(1)) {
+      const canvas = await html2pdf().set(opt).from(page).toCanvas().get('canvas');
+      pdf.addPage();
+      pdf.addImage(canvas.toDataURL('image/jpeg', 0.95), 'JPEG', 10, 10, 190, 190 * canvas.height / canvas.width);
+      canvas.width = 1;
+      canvas.height = 1;
+    }
+    pdf.setProperties({title:'UniGrade · สรุปผลการเรียน',creator:'UniGrade'});
+    downloadFile(pdf.output('blob'), `UniGrade_Report_${fileDate()}.pdf`);
+    pdfFeedback.textContent = `ส่งรายงาน ${pages.length} หน้าไปยังรายการดาวน์โหลดแล้ว`;
+  } catch {
+    pdfFeedback.textContent = 'ดาวน์โหลด PDF โดยตรงไม่สำเร็จ ใช้ปุ่มเปิดหน้าพิมพ์เพื่อบันทึก PDF ได้';
+  } finally {
+    pdfWrap.replaceChildren();
+    pdfBusy = false;
+    updatePdfActions();
+  }
+});
+pdfPrint.addEventListener('click', () => {
+  if (pdfPrint.disabled) return;
+  preparePdfReport(captureReportSelection());
+  document.body.classList.add('printing-grade-report');
+  window.print();
+});
+window.addEventListener('afterprint', () => {
+  if (!document.body.classList.contains('printing-grade-report')) return;
+  document.body.classList.remove('printing-grade-report');
+  pdfWrap.replaceChildren();
+});
+
+// ─── Shared grade reports ───
+const shareModal = document.getElementById('share-modal');
+const shareHide = document.getElementById('hide-grades-toggle');
+const shareCreate = document.getElementById('share-create');
+const shareFeedback = document.getElementById('share-feedback');
+const shareLinkInput = document.getElementById('share-link-text');
+const shareResult = document.getElementById('share-result');
+let shareTerm = null;
+let shareWriting = false;
+const shareUid = () => db && userId && auth?.currentUser?.uid === userId && storageGet('guest_mode') !== 'true' ? userId : null;
+const shareUrl = id => `${location.origin}${location.pathname}#share=${id}`;
+const reportForTerm = (term, hide) => normalizeGradeReport({
+  t:term.name, g:calcTermGPA(term), h:hide,
+  s:term.subjects.map(subject => ({
+    n:subject.name, c:subject.credits,
+    gr:!hide ? scoreToGrade(calcSubject(subject).score, subject).letter : null,
+    estimated:!hide && !isFinalized(subject)
+  }))
+});
+const shareProblem = error => error?.code === 'permission-denied'
+  ? 'Firebase ยังไม่อนุญาตให้สร้างลิงก์แชร์ กรุณาลองใหม่เมื่อเปิดใช้งานการแชร์แล้ว'
+  : 'ติดต่อ Firebase ไม่สำเร็จ กรุณาลองใหม่';
+const shareCacheKey = uid => `unigrade:shared-links:${uid}`;
+const recentShareRecords = uid => {
+  if (!uid) return [];
+  try {
+    const saved = JSON.parse(storageGet(shareCacheKey(uid)));
+    return Array.isArray(saved) ? saved.filter(item => item && SHARE_ID.test(item.id) && Number.isFinite(item.at) && Date.now() - item.at < SHARE_LIFETIME_MS).slice(0, 20) : [];
+  } catch { return []; }
+};
+function updateShareAvailability() {
+  if (shareModal.hidden) return;
+  const unavailable = !navigator.onLine ? 'เชื่อมต่ออินเทอร์เน็ตเพื่อสร้างลิงก์'
+    : !shareUid() ? 'เข้าสู่ระบบด้วย Google จากหน้าตั้งค่าบัญชีก่อนสร้างลิงก์'
+    : !shareTerm?.subjects.length ? 'เพิ่มรายวิชาก่อนสร้างลิงก์' : '';
+  shareCreate.disabled = shareWriting || !!unavailable;
+  document.getElementById('share-availability').textContent = unavailable;
+}
+const updateSharePreview = () => {
+  if (!shareTerm) return;
+  document.getElementById('share-preview').innerHTML = `<strong>${escapeHTML(shareTerm.name)}</strong><span>${shareTerm.subjects.length} วิชา · ${shareHide.checked ? 'ซ่อนเกรดและ GPA' : 'แสดงเกรดและ GPA'}</span>`;
+  const report = reportForTerm(shareTerm, shareHide.checked);
+  document.getElementById('share-contents').hidden = !report;
+  document.getElementById('share-contents-table').innerHTML = report ? gradeShareTable(report) : '';
+};
+const renderShareRecent = () => {
+  const recent = recentShareRecords(shareUid());
+  document.getElementById('share-recent-panel').hidden = !recent.length;
+  document.getElementById('share-recent').innerHTML = recent.map(item =>
+    `<div class="share-recent-row"><span><strong>${escapeHTML(item.term)}</strong><small>${escapeHTML(new Date(item.at).toLocaleDateString('th-TH',{day:'numeric', month:'short'}))} · ${item.hidden ? 'ซ่อนเกรด' : 'แสดงเกรด'}</small></span><button type="button" class="btn btn-outline" data-revoke-share="${item.id}">ยกเลิกลิงก์</button></div>`
+  ).join('');
+};
+document.getElementById('btn-share').addEventListener('click', () => {
+  shareTerm = getTerm();
+  shareHide.checked = true;
+  shareLinkInput.value = '';
+  shareResult.hidden = true;
+  shareFeedback.textContent = '';
+  updateSharePreview();
+  openModal('share-modal');
+  updateShareAvailability();
+  renderShareRecent();
+});
+shareHide.addEventListener('change', () => {
+  updateSharePreview();
+  shareResult.hidden = true;
+  shareLinkInput.value = '';
+});
+shareCreate.addEventListener('click', async () => {
+  const uid = shareUid();
+  if (!uid || shareCreate.disabled) return;
+  const term = shareTerm;
+  const report = reportForTerm(term, shareHide.checked);
+  if (!report) return;
+  shareWriting = true;
+  shareHide.disabled = true;
+  shareFeedback.textContent = 'กำลังบันทึกรายงาน…';
+  updateShareAvailability();
+  try {
+    const id = createGradeShareId();
+    const ref = doc(db, SHARE_COLLECTION, id);
+    await setDoc(ref, {version:1, owner:uid, createdAt:serverTimestamp(), report});
+    const recent = recentShareRecords(uid);
+    storageSet(shareCacheKey(uid), JSON.stringify([{id, at:Date.now(), term:report.t, hidden:report.h}, ...recent].slice(0, 20)));
+    if (shareModal.hidden || shareUid() !== uid || shareTerm !== term) return;
+    shareLinkInput.value = shareUrl(id);
+    document.getElementById('share-open').href = shareLinkInput.value;
+    shareResult.hidden = false;
+    shareFeedback.textContent = 'สร้างลิงก์แล้ว';
+    renderShareRecent();
+  } catch (error) {
+    shareFeedback.textContent = shareProblem(error);
+  } finally {
+    shareWriting = false;
+    shareHide.disabled = false;
+    updateShareAvailability();
+  }
+});
+document.getElementById('btn-copy-share').addEventListener('click', async () => {
+  if (!shareLinkInput.value) return;
+  try {
+    await navigator.clipboard.writeText(shareLinkInput.value);
+    shareFeedback.textContent = 'คัดลอกลิงก์แล้ว';
+  } catch {
+    shareLinkInput.select();
+    shareFeedback.textContent = 'เลือกลิงก์แล้ว คัดลอกได้จากช่องด้านล่าง';
+  }
+});
+document.getElementById('share-recent').addEventListener('click', event => {
+  const id = event.target.closest('button')?.dataset.revokeShare;
+  const uid = shareUid();
+  if (!uid || !SHARE_ID.test(id || '')) return;
+  if (!navigator.onLine) { shareFeedback.textContent = 'เชื่อมต่ออินเทอร์เน็ตเพื่อยกเลิกลิงก์'; return; }
+  showConfirm('ยกเลิกลิงก์แชร์', 'ลิงก์นี้จะเปิดดูรายงานไม่ได้หลังยืนยัน', 'warn', async () => {
+    if (shareUid() !== uid) return;
+    try {
+      await deleteDoc(doc(db, SHARE_COLLECTION, id));
+      storageSet(shareCacheKey(uid), JSON.stringify(recentShareRecords(uid).filter(item => item.id !== id)));
+      if (shareLinkInput.value === shareUrl(id)) { shareResult.hidden = true; shareLinkInput.value = ''; }
+      renderShareRecent();
+      shareFeedback.textContent = 'ยกเลิกลิงก์แล้ว';
+    } catch { shareFeedback.textContent = 'ยกเลิกลิงก์ไม่สำเร็จ กรุณาลองใหม่'; }
+  });
+});
+
+function gradeShareTable(data) {
+  return `<table aria-label="ผลการเรียนที่แชร์"><thead><tr><th scope="col">รายวิชา</th><th scope="col">หน่วยกิต</th>${data.h ? '' : '<th scope="col">เกรด</th>'}</tr></thead>
+    <tbody>${data.s.map(course => `<tr><td>${escapeHTML(course.n)}</td><td>${course.c}</td>${data.h ? '' : `<td><strong>${course.gr || '–'}</strong>${course.estimated ? '<small>คาดการณ์</small>' : ''}</td>`}</tr>`).join('')}</tbody></table>`;
+}
+function renderSharedPage(data, state = '') {
+  const page = document.createElement('main');
+  page.className = 'shared-results';
+  const heading = data ? escapeHTML(data.t) : 'ผลการเรียนที่แชร์';
+  const summary = data?.h ? `${data.s.length} วิชา · ซ่อนเกรดและ GPA` :
+    data ? `${data.s.length} วิชา · GPA ${data.g ? data.g.gpa.toFixed(2) : '–'}` : state;
+  page.innerHTML = `<section><p class="shared-brand"><img src="assets/nual-head.webp" alt="" width="36" height="36">UniGrade</p><h1>${heading}</h1>
+    <p class="shared-summary" role="status">${escapeHTML(summary)}</p>${data ? gradeShareTable(data) : ''}
+    ${data ? '<p class="shared-note">สำเนาจาก UniGrade ผลอย่างเป็นทางการตรวจได้จากระบบทะเบียน</p>' : ''}
+    <a class="btn btn-accent" href="${escapeHTML(location.pathname)}">เปิด UniGrade</a></section>`;
+  const oldPage = document.querySelector('.shared-results');
+  if (oldPage) oldPage.replaceWith(page);
+  else document.body.replaceChildren(page);
+}
+function checkShareLink() {
+  const hash = location.hash;
+  if (hash.startsWith('#share=')) {
+    const id = hash.slice(7);
+    if (!SHARE_ID.test(id)) { renderSharedPage(null, 'รูปแบบลิงก์ไม่ถูกต้อง'); return true; }
+    if (!db || !navigator.onLine) { renderSharedPage(null, 'เชื่อมต่ออินเทอร์เน็ตแล้วเปิดลิงก์อีกครั้ง'); return true; }
+    renderSharedPage(null, 'กำลังเปิดรายงาน…');
+    getDocFromServer(doc(db, SHARE_COLLECTION, id)).then(snapshot => {
+      const record = snapshot.data();
+      const report = record?.version === 1 ? normalizeGradeReport(record.report) : null;
+      renderSharedPage(report, 'ลิงก์หมดอายุหรือถูกยกเลิกแล้ว');
+    }).catch(error => renderSharedPage(null, error?.code === 'permission-denied'
+      ? 'เปิดรายงานไม่ได้ ลิงก์อาจหมดอายุหรือถูกยกเลิกแล้ว' : 'โหลดรายงานไม่สำเร็จ กรุณาลองใหม่'));
+    return true;
+  }
+  if (!hash.startsWith('#s=')) return false;
+  try {
+    if (hash.length > 100000 || !window.LZString) throw new Error('Invalid legacy link');
+    const decoded = LZString.decompressFromEncodedURIComponent(hash.slice(3));
+    if (!decoded || decoded.length > 100000) throw new Error('Invalid legacy report');
+    const report = normalizeGradeReport(JSON.parse(decoded));
+    if (!report) throw new Error('Invalid legacy report');
+    renderSharedPage(report);
+  } catch { renderSharedPage(null, 'เปิดลิงก์แชร์เวอร์ชันเดิมไม่ได้'); }
+  return true;
+}
+
+// ─── CSV: quoted commas, embedded newlines, and escaped quotes. ───
+const parseCSV = text => {
+  const rows=[];let row=[],cell='',quoted=false;
+  text=String(text).replace(/^\uFEFF/,'');
+  for(let i=0;i<text.length;i++){
+    const c=text[i];
+    if(c==='"'){if(quoted&&text[i+1]==='"'){cell+='"';i++;}else quoted=!quoted;}
+    else if(c===','&&!quoted){row.push(cell);cell='';}
+    else if((c==='\n'||c==='\r')&&!quoted){if(c==='\r'&&text[i+1]==='\n')i++;row.push(cell);if(row.some(x=>x.trim()))rows.push(row);row=[];cell='';}
+    else cell+=c;
+    if(rows.length>501||cell.length>10000)throw new Error('CSV too large');
+  }
+  if(quoted)throw new Error('unclosed quote');row.push(cell);if(row.some(x=>x.trim()))rows.push(row);return rows;
+};
+const csvSubjects = text => {
+  const rows=parseCSV(text), subjects=[], errors=[];
+  rows.forEach((row,index)=>{
+    const p=row.map(x=>x.trim());
+    if(index===0&&/^(วิชา|ชื่อวิชา|subject|course|name)$/i.test(p[0]))return;
+    const name=safeText(p[0],120), credits=p[1]===''?3:Number(p[1]), grade=(p[2]||'').toUpperCase();
+    if(!name||p.length<2||!Number.isFinite(credits)||credits<0||credits>20||(grade&&![...GRADES,'W'].includes(grade))){errors.push(index+1);return;}
+    subjects.push({id:generateId(),name,credits,note:'',quickMode:!!grade,quickGrade:grade||null,categories:['assignment','midterm','final'].map((type,i)=>({id:generateId(),type,name:['คะแนนเก็บ','สอบกลางภาค','สอบปลายภาค'][i],items:[]}))});
+  });
+  return {subjects,errors};
+};
+document.getElementById('csv-upload')?.addEventListener('change',async e=>{
+  const f=e.target.files[0];e.target.value='';if(!f)return;
+  if(f.size>1000000){toast('CSV ต้องไม่เกิน 1 MB',true);return;}
+  try{
+    const {subjects,errors}=csvSubjects(await f.text());
+    if(!subjects.length||subjects.length+getSubjects().length>500){toast('ไม่มีข้อมูลที่นำเข้าได้ หรือวิชารวมเกิน 500 วิชา',true);return;}
+    closeModal('csv-modal');
+    showConfirm('ตรวจสอบก่อนนำเข้า',`นำเข้าได้ ${subjects.length} วิชา${errors.length ? ' · ข้ามแถวที่ผิด '+errors.join(', ') : ''} ต้องการเพิ่มในเทอมปัจจุบันหรือไม่?`,'add',()=>{
+      if(!preserveCurrent()){toast('เก็บสำเนาเดิมไม่ได้ กรุณาส่งออกก่อน',true);return;}
+      getTerm().subjects.push(...subjects);saveData();renderApp();toast(`นำเข้า ${subjects.length} วิชาแล้ว`);
+    });
+  }catch{toast('อ่าน CSV ไม่ได้ ตรวจเครื่องหมายคำพูดและรูปแบบคอลัมน์',true);}
+});
+
+
+// ─── BUU REG: request-scoped login and a reviewable import. ───
+let buuPending = null, buuController = null, buuOwner = null, buuMode = 'grades';
+const buuStatus = (message, error = false) => {
+  const el = document.getElementById('buu-status'); el.textContent = message; el.dataset.error = String(error);
+};
+const readRegResponse = async response => {
+  const isJson = response.headers.get('content-type')?.includes('application/json');
+  const payload = isJson ? await response.json().catch(() => null) : null;
+  if (response.ok && payload && Array.isArray(payload.terms)) return payload;
+  const fallback = response.status === 504
+    ? 'ระบบใช้เวลาตอบนานเกินไป กรุณาลองดึงข้อมูลอีกครั้ง'
+    : 'เซิร์ฟเวอร์ส่งข้อมูล REG ไม่ครบ กรุณาลองใหม่';
+  const code = typeof payload?.code === 'string' && /^[A-Z_]{1,48}$/.test(payload.code) ? payload.code : null;
+  const error = new Error(payload?.error ? payload.error + (code ? ` (${code})` : '') : fallback);
+  error.status = response.status;
+  throw error;
+};
+const regRequestMessage = error => {
+  if (error.name === 'TimeoutError' || error.name === 'AbortError') return 'REG ใช้เวลาตอบนานเกินไป กรุณาลองใหม่';
+  if (error instanceof TypeError) return navigator.onLine
+    ? 'ติดต่อเซิร์ฟเวอร์ UniGrade ไม่สำเร็จ กรุณาลองใหม่'
+    : 'อุปกรณ์ออฟไลน์ กรุณาเชื่อมต่ออินเทอร์เน็ตแล้วลองใหม่';
+  return error.message;
+};
+const resetBuuImport = () => {
+  buuController?.abort(); buuController = null; buuPending = null; buuOwner = null;
+  document.getElementById('buu-form').reset(); document.getElementById('buu-form').hidden = false;
+  document.getElementById('buu-password').type = 'password';
+  document.getElementById('buu-password-toggle').setAttribute('aria-pressed', 'false');
+  document.getElementById('buu-password-toggle').setAttribute('aria-label', 'แสดงรหัสผ่าน');
+  document.getElementById('buu-title').textContent = 'เชื่อมต่อ BUU REG';
+  document.getElementById('buu-term-picker').open = false;
+  document.getElementById('buu-preview').hidden = true; document.getElementById('buu-terms').replaceChildren();
+  document.getElementById('buu-connect').disabled = false; document.getElementById('buu-update').checked = false;
+  buuStatus('');
+};
+window.openBuuImport = (mode = 'grades') => {
+  if (!navigator.onLine) { toast('เชื่อมต่ออินเทอร์เน็ตก่อนเปิด BUU REG', true); return; }
+  resetBuuImport();
+  buuMode = mode;
+  document.getElementById('buu-description').textContent = mode === 'calendar' ? 'ดึงปฏิทินการศึกษาของคุณจาก REG มาแสดงในกำหนดการถัดไป' : 'ใช้บัญชีนิสิตมหาวิทยาลัยบูรพา';
+  document.getElementById('buu-back-label').textContent = document.getElementById('settings-reg-page').classList.contains('open') || currentView === 'settings' ? 'ตั้งค่า' : 'กลับ';
+  openModal('buu-modal');
+};
+document.getElementById('buu-password-toggle')?.addEventListener('click', event => {
+  const input = document.getElementById('buu-password');
+  const visible = input.type === 'password';
+  input.type = visible ? 'text' : 'password';
+  event.currentTarget.setAttribute('aria-pressed', String(visible));
+  event.currentTarget.setAttribute('aria-label', visible ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน');
+});
+document.getElementById('buu-retry')?.addEventListener('click', () => { resetBuuImport(); document.getElementById('buu-username').focus(); });
+const updateBuuTermSummary = () => {
+  const chosen = [...document.querySelectorAll('[data-buu-term]:checked')].map(el => buuPending.terms[Number(el.dataset.buuTerm)]);
+  document.getElementById('buu-term-summary').textContent = chosen.length === 1 ? chosen[0].name : chosen.length ? `เลือกแล้ว ${chosen.length} เทอม` : 'เลือกเทอมที่ต้องการนำเข้า';
+};
+document.getElementById('buu-terms').addEventListener('change', updateBuuTermSummary);
+document.getElementById('buu-form')?.addEventListener('submit', async event => {
+  event.preventDefault(); if (buuController) return;
+  if (!navigator.onLine) { buuStatus('อุปกรณ์ออฟไลน์ กรุณาเชื่อมต่ออินเทอร์เน็ตก่อนดึงข้อมูล', true); return; }
+  const button = document.getElementById('buu-connect'), passwordInput = document.getElementById('buu-password');
+  const controller = new AbortController(); buuController = controller; buuOwner = dataKey();
+  const owner = buuOwner;
+  button.disabled = true; document.getElementById('buu-preview').hidden = true;
+  buuStatus('กำลังเข้าสู่ BUU REG และดึงข้อมูลการศึกษา…');
+  const timer = setTimeout(() => controller.abort(), 65000);
+  try {
+    // Clear the visible password immediately; never put credentials in persistent storage.
+    const body = JSON.stringify({ username: document.getElementById('buu-username').value.trim(), password: passwordInput.value, mode:buuMode, ownerKey:owner, remember:document.getElementById('buu-remember').checked });
+    passwordInput.value = '';
+    const response = await fetch('/api/buu/grades', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: controller.signal, cache: 'no-store' });
+    const payload = await readRegResponse(response);
+    if (buuController !== controller) return;
+    if (owner !== dataKey()) throw new Error('บัญชี UniGrade เปลี่ยนไป กรุณาเชื่อมต่อใหม่');
+    if (!/^[a-f0-9]{64}$/.test(payload.accountKey)) throw new Error('ข้อมูลจาก REG ไม่ครบถ้วน');
+    let calendar = null;
+    let calendarWarning = payload.calendarWarning;
+    try {
+      calendar = normalizeCalendar(payload.calendar);
+    } catch (error) {
+      if (!payload.terms.length) throw error;
+      calendarWarning = 'รูปแบบปฏิทิน REG อ่านไม่ได้ สามารถนำเข้าผลการเรียนได้';
+    }
+    if (!payload.terms.length && !calendar) throw new Error(payload.calendarWarning || 'REG ไม่ได้ส่งผลการเรียนหรือปฏิทินกลับมา');
+    buuPending = {...payload, calendar};
+    document.getElementById('buu-calendar-option').hidden=!calendar; document.getElementById('buu-calendar-check').checked=!!calendar;
+    document.getElementById('buu-calendar-summary').textContent=calendar ? `ปฏิทิน ${calendar.termKey} · ${calendar.groupName} · ${calendar.events.length} รายการ` : '';
+    document.getElementById('buu-update').closest('label').hidden=buuMode==='calendar';
+    document.getElementById('buu-term-picker').hidden = !payload.terms.length;
+    document.querySelector('.buu-review-heading').hidden = !payload.terms.length;
+    document.getElementById('buu-terms').innerHTML = payload.terms.map((term, index) => `<div class="buu-term"><label class="buu-term-label"><input type="checkbox" data-buu-term="${index}" checked><strong>${escapeHTML(term.name)}</strong><small>${term.subjects.length} วิชา</small></label><div class="buu-table-wrap"><table class="buu-table"><thead><tr><th scope="col">รายวิชา</th><th scope="col">หน่วยกิต</th><th scope="col">เกรด</th></tr></thead><tbody>${term.subjects.map(s=>`<tr><td><code>${escapeHTML(s.code)}</code>${escapeHTML(s.name)}</td><td>${Number(s.credits)}</td><td class="buu-grade">${escapeHTML(s.grade || (s.status === 'hidden' ? 'ยังไม่เปิดเผย' : 'รอประกาศ'))}</td></tr>`).join('')}</tbody></table></div></div>`).join('');
+    updateBuuTermSummary();
+    const imported = payload.terms.flatMap(term => term.subjects);
+    const summaryRows = payload.terms.length ? [
+      ['รายวิชา', `${imported.length} วิชา · ${imported.reduce((total, subject) => total + (Number(subject.credits) || 0), 0)} หน่วยกิต`, UI_ICONS.book],
+      ['ผลการเรียน', `${imported.filter(subject => subject.grade).length} วิชามีเกรดประกาศแล้ว`, UI_ICONS.check]
+    ] : [];
+    if (calendar) summaryRows.push(['ปฏิทินการศึกษา', `${calendar.events.length} กำหนดการ`, UI_ICONS.calendar]);
+    document.getElementById('buu-import-summary').innerHTML = summaryRows.map(([title, detail, icon]) =>
+      `<div><dt><span class="subject-list-icon" aria-hidden="true">${icon}</span>${title}</dt><dd>${detail}</dd></div>`).join('');
+    document.getElementById('buu-form').hidden = true; document.getElementById('buu-preview').hidden = false;
+    document.getElementById('buu-title').textContent = 'ตรวจข้อมูลจาก REG';
+    const count = payload.terms.reduce((sum, term) => sum + term.subjects.length, 0);
+    const parts = [
+      payload.terms.length ? `${payload.terms.length} เทอม · ${count} วิชา` : '',
+      calendar ? `ปฏิทิน ${calendar.events.length} รายการ` : ''
+    ].filter(Boolean);
+    const notes = [`ดึงข้อมูลสำเร็จ ${parts.join(' · ')}`, calendarWarning, payload.rememberWarning,
+      'ตรวจสอบและเลือกข้อมูลก่อนนำเข้า'];
+    buuStatus(notes.filter(Boolean).join('\n'));
+    (payload.terms.length ? document.querySelector('#buu-term-picker > summary') : document.getElementById('buu-calendar-check')).focus({preventScroll:true});
+  } catch (error) {
+    if (buuController === controller) {
+      buuPending = null;
+      buuStatus(regRequestMessage(error), true);
+    }
+  } finally {
+    clearTimeout(timer);
+    if (buuController === controller) { buuController = null; button.disabled = false; }
+  }
+});
+document.getElementById('buu-import-confirm')?.addEventListener('click', () => {
+  if (!buuPending) return;
+  if (buuOwner !== dataKey()) { resetBuuImport(); buuStatus('บัญชี UniGrade เปลี่ยนไป กรุณาเชื่อมต่อใหม่', true); return; }
+  const terms = [...document.querySelectorAll('[data-buu-term]:checked')].map(el=>buuPending.terms[Number(el.dataset.buuTerm)]);
+  const includeCalendar = document.getElementById('buu-calendar-check').checked && !!buuPending.calendar;
+  if (!terms.length && !includeCalendar) { buuStatus('เลือกเทอมหรือปฏิทินที่ต้องการนำเข้า', true); return; }
+  const previous = appData;
+  try {
+    const result = mergeBuuTerms(appData, terms, { accountKey: buuPending.accountKey, updateExisting: document.getElementById('buu-update').checked, nextId: generateId });
+    if(includeCalendar)result.data.calendar=buuPending.calendar;
+    regRuntime.pausedOwner=null;regRuntime.error='';
+    const oldSync=appData.regSync?.accountKey===buuPending.accountKey ? appData.regSync : null;
+    const priorKeys=appData.terms.filter(t=>t.regAccountKey===buuPending.accountKey).map(t=>t.regTermKey);
+    result.data.regSync={accountKey:buuPending.accountKey,enabled:!!buuPending.remembered,
+      termKeys:[...new Set([...(oldSync?.termKeys || priorKeys),...terms.map(t=>t.key)])],
+      allTerms:buuMode==='calendar' ? !!oldSync?.allTerms : terms.length===buuPending.terms.length,
+      calendar:includeCalendar || !!oldSync?.calendar,lastSyncAt:new Date().toISOString(),remembered:buuPending.remembered};
+    const next = normalizeAppData(result.data);
+    if (!syncSizeOK(JSON.stringify(next))) throw new Error('ข้อมูลมีขนาดเกินกำหนด กรุณาเลือกเทอมให้น้อยลง');
+    if (!preserveCurrent()) throw new Error('เก็บสำเนาเดิมไม่ได้ กรุณาส่งออกข้อมูลก่อนนำเข้า');
+    applyData(next);
+    if (!saveData()) { applyData(previous); throw new Error('บันทึกไม่ได้ ข้อมูลเดิมยังอยู่ กรุณาลองใหม่'); }
+    const target = appData.terms.find(t=>t.regTermKey === terms.at(-1)?.key && t.regAccountKey === buuPending.accountKey);
+    if (target) { currentTermId = target.id; saveData(); }
+    closeModal('buu-modal');
+    if (activeModal?.id === 'settings-reg-page') closeModal(activeModal.id);
+    switchView(includeCalendar ? 'dashboard' : 'subjects');
+    toast(includeCalendar ? `อัปเดตปฏิทินแล้ว${terms.length ? ' · เพิ่ม '+result.added+' วิชา' : ''}` : `นำเข้า ${result.added} วิชา · อัปเดต ${result.updated} · ข้าม ${result.skipped}`);
+  } catch (error) { buuStatus(error.message, true); }
+});
+
+// Remembered REG credentials stay in an encrypted HttpOnly cookie, never appData.
+const regRuntime={busy:false,lastAttempt:0,error:'',pausedOwner:null,promise:null,generation:0};
+function renderRegSyncStatus(){
+  const config=appData.regSync;
+  const offline = !navigator.onLine;
+  let message=offline ? 'ออฟไลน์ · การอัปเดต BUU REG ต้องใช้อินเทอร์เน็ต' : regRuntime.error || (!config?.remembered ? 'เชื่อมต่อ REG และเลือกจำบัญชี เพื่ออัปเดตครั้งถัดไปได้ทันที' : regRuntime.busy ? 'กำลังอัปเดตข้อมูล REG…' : config.lastSyncAt ? `อัปเดต REG ล่าสุด ${new Date(config.lastSyncAt).toLocaleString('th-TH',{timeZone:'Asia/Bangkok',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}` : 'พร้อมอัปเดตข้อมูล REG');
+  if(config?.enabled && !offline && !regRuntime.error && !regRuntime.busy)message+=' · อัตโนมัติทุก 5 นาทีขณะเปิดแอป';
+  document.querySelectorAll('[data-reg-sync-status]').forEach(el=>{el.textContent=message;});
+  const railStatus = document.getElementById('rail-reg-status');
+  if (railStatus) railStatus.textContent = offline ? 'ออฟไลน์' : config?.lastSyncAt ? new Date(config.lastSyncAt).toLocaleTimeString('th-TH',{timeZone:'Asia/Bangkok',hour:'2-digit',minute:'2-digit'}) + ' น.' : 'เชื่อมต่อระบบทะเบียน';
+  document.querySelectorAll('[data-reg-auto-toggle]').forEach(el=>{el.textContent=config?.enabled ? 'ปิดอัปเดตอัตโนมัติ' : 'เปิดอัปเดตอัตโนมัติ';});
+  const remembered = !!config?.remembered;
+  const auto = document.getElementById('settings-reg-auto');
+  auto.checked = remembered && !!config.enabled;
+  auto.disabled = !remembered;
+  document.getElementById('settings-reg-action-label').textContent = remembered ? 'อัปเดตข้อมูล REG ทันที' : 'เชื่อมต่อ BUU REG';
+  document.getElementById('settings-reg-auto-detail').textContent = remembered ? 'ทุก 5 นาทีขณะเปิดแอป' : 'เชื่อมต่อและจำบัญชีก่อนเปิดใช้';
+  document.getElementById('settings-reg-forget').disabled = !remembered || offline;
+  document.querySelectorAll('[data-reg-update]').forEach(el=>{el.disabled=regRuntime.busy || offline;el.setAttribute('aria-busy',String(regRuntime.busy));});
+}
+async function runRegRefresh(manual=false,mode='grades'){
+  const config=appData.regSync,owner=dataKey();
+  if(!config?.remembered){if(manual)openBuuImport(mode);return;}
+  if (regRuntime.busy || !owner || !isAppStarted) return;
+  if (syncConflict) {
+    if (manual) toast('จัดการข้อมูลซิงก์ที่ขัดแย้งก่อนอัปเดต REG', true);
+    return;
+  }
+  if (manual && !navigator.onLine) { toast('เชื่อมต่ออินเทอร์เน็ตก่อนอัปเดต REG', true); return; }
+  if (manual && mode !== 'calendar' && !config.allTerms && !config.termKeys.length) {
+    openBuuImport('grades');
+    buuStatus('เลือกเทอมที่ต้องการนำเข้าผลการเรียน');
+    return;
+  }
+  if(!manual && (!config.enabled || document.hidden || regRuntime.pausedOwner===owner || Date.now()-Math.max(regRuntime.lastAttempt,Date.parse(config.lastSyncAt)||0)<300000))return;
+  const generation=regRuntime.generation;
+  regRuntime.busy=true;regRuntime.lastAttempt=Date.now();regRuntime.error='';renderRegSyncStatus();
+  try{
+    const response=await fetch('/api/buu/refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ownerKey:owner,accountKey:config.accountKey,calendarOnly:mode==='calendar' || !config.allTerms && !config.termKeys.length}),cache:'no-store',signal:AbortSignal.timeout(65000)});
+    const payload = await readRegResponse(response);
+    if (mode === 'calendar') {
+      payload.calendar = normalizeCalendar(payload.calendar);
+      if (!payload.calendar) throw new Error('ไม่พบข้อมูลปฏิทินที่ยืนยันได้จาก REG');
+    }
+    if(owner!==dataKey() || generation!==regRuntime.generation)return;
+    const old=appData;
+    const result=applyRegUpdate(appData,payload,generateId,{calendarOnly:mode==='calendar'}),next=normalizeAppData(result.data);
+    if(!syncSizeOK(JSON.stringify(next)))throw new Error('ข้อมูล REG มีขนาดเกินกำหนด');
+    if(!preserveCurrent())throw new Error('สำรองข้อมูลเดิมไม่ได้ กรุณาส่งออกก่อนอัปเดต');
+    applyData(next);
+    if(!saveData()){applyData(old);throw new Error('บันทึกข้อมูลไม่ได้ ข้อมูลเดิมยังอยู่');}
+    regRuntime.pausedOwner=null;
+    // Keep in-progress coursework input undisturbed during automatic refreshes.
+    if(!subjectDraft && !document.querySelector('.modal-overlay.open') && (!document.activeElement || !['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)))renderApp();
+    regRuntime.error = [config.calendar ? payload.calendarWarning : null, payload.rememberWarning].filter(Boolean).join(' · ');
+    if (manual) {
+      const resultMessage = mode === 'calendar' ? 'อัปเดตปฏิทิน REG แล้ว' : 'อัปเดตผลการเรียนจาก REG แล้ว';
+      toast([resultMessage,regRuntime.error].filter(Boolean).join(' · '));
+    }
+  }catch(error){
+    if(owner!==dataKey() || generation!==regRuntime.generation)return;
+    regRuntime.error = regRequestMessage(error);
+    if(error.status===401){regRuntime.pausedOwner=owner;if(manual){openBuuImport(mode);toast('กรุณาเชื่อมต่อ REG เพื่อจำบัญชีอีกครั้ง',true);}}
+    else if(manual)toast(regRuntime.error,true);
+  }finally{regRuntime.busy=false;renderRegSyncStatus();}
+}
+window.updateRegNow=(mode='grades')=>{
+  const task=()=>runRegRefresh(true,mode);
+  regRuntime.promise=navigator.locks ? navigator.locks.request('unigrade-reg-refresh',task) : task();
+  return regRuntime.promise;
+};
+window.toggleRegAutoSync=()=>{
+  if(!appData.regSync?.remembered){openBuuImport();return;}
+  appData.regSync.enabled=!appData.regSync.enabled;regRuntime.pausedOwner=null;saveData();renderRegSyncStatus();
+  toast(appData.regSync.enabled?'เปิดอัปเดต REG อัตโนมัติแล้ว':'ปิดอัปเดต REG อัตโนมัติแล้ว');
+};
+async function forgetRegAccount(showMessage=true){
+  const owner=dataKey(),accountKey=appData.regSync?.accountKey || buuPending?.accountKey || '0'.repeat(64);
+  regRuntime.generation++;regRuntime.pausedOwner=owner;
+  try{await regRuntime.promise;}catch{}
+  try{const response=await fetch('/api/buu/refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ownerKey:owner || 'signed-out',accountKey,disconnect:true}),signal:AbortSignal.timeout(15000)});if(!response.ok)throw new Error('disconnect failed');}catch{if(showMessage){toast('ลบบัญชีที่จำไว้ไม่สำเร็จ กรุณาลองใหม่',true);return;}}
+  if(owner===dataKey()){appData.regSync=null;saveData();regRuntime.error='';renderRegSyncStatus();}
+  if(showMessage)toast('ลบบัญชี REG ที่จำไว้แล้ว ข้อมูลการเรียนยังอยู่');
+}
+window.forgetRegAccount=forgetRegAccount;
+document.getElementById('settings-reg-auto').addEventListener('change', () => {
+  window.toggleRegAutoSync();
+  renderRegSyncStatus();
+});
+document.getElementById('settings-reg-forget').addEventListener('click', () => {
+  showConfirm('ลบบัญชี REG ที่จำไว้', 'ครั้งถัดไปต้องกรอกรหัสนิสิตและรหัสผ่านใหม่ ข้อมูลการเรียนที่นำเข้าแล้วยังอยู่', 'delete', () => forgetRegAccount());
+});
+const maybeRefreshReg=()=>{
+  if(!appData.regSync?.enabled || regRuntime.busy || document.hidden)return;
+  const task=()=>runRegRefresh(false);
+  regRuntime.promise=navigator.locks ? navigator.locks.request('unigrade-reg-refresh',{ifAvailable:true},lock=>lock?task():undefined) : task();
+};
+setInterval(maybeRefreshReg,60000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)maybeRefreshReg();});
+window.addEventListener('focus',maybeRefreshReg);
+
+window.dismissRegIntro=()=>{storageSet((dataKey() || 'st_data:guest')+':reg-intro-dismissed','true');renderDashboard();renderRegSyncStatus();};
+
+// Calendar export is a downloadable snapshot and never sends account credentials.
+const calendarExportSelection=()=>collectCalendarEvents({calendar:appData.calendar,term:getTerm()},{
+  includeReg:document.getElementById('calendar-export-reg').checked,
+  includeCourse:document.getElementById('calendar-export-course').checked,
+  includePast:document.getElementById('calendar-export-range').value==='all'
+});
+let calendarExportBusy = false;
+const updateCalendarExportCount=()=>{
+  const count=calendarExportSelection().length;
+  document.getElementById('calendar-export-count').textContent=count ? `${count} รายการ` : 'ไม่มีรายการให้ส่งออก';
+  const button = document.getElementById('calendar-export-download');
+  button.disabled = calendarExportBusy || !count;
+};
+window.openCalendarExport=()=>{
+  const reg=document.getElementById('calendar-export-reg');reg.disabled=!appData.calendar?.events.length;reg.checked=!reg.disabled;
+  const course=document.getElementById('calendar-export-course');course.checked=true;
+  document.getElementById('calendar-export-term').textContent = getTerm().name;
+  document.getElementById('calendar-export-reg-detail').textContent = reg.disabled ? 'ยังไม่ได้นำเข้าปฏิทิน' : appData.calendar.termKey;
+  document.getElementById('calendar-export-range').value='upcoming';
+  document.getElementById('calendar-export-feedback').textContent='';
+  updateCalendarExportCount();openModal('calendar-export-modal');
+};
+['calendar-export-reg','calendar-export-course','calendar-export-range'].forEach(id=>document.getElementById(id)?.addEventListener('change',updateCalendarExportCount));
+document.getElementById('calendar-export-download')?.addEventListener('click',async()=>{
+  if (calendarExportBusy) return;
+  calendarExportBusy = true;
+  updateCalendarExportCount();
+  const feedback=document.getElementById('calendar-export-feedback');feedback.textContent='กำลังสร้างไฟล์ปฏิทิน…';
+  try{
+    const events=calendarExportSelection(),ics=await buildCalendarIcs(events);
+    downloadFile(new Blob([ics],{type:'text/calendar;charset=utf-8'}), `UniGrade_Schedule_${fileDate()}.ics`);
+    feedback.textContent=`ดาวน์โหลด ${events.length} รายการแล้ว เปิดไฟล์ด้วยแอป Calendar หรือนำเข้า Google Calendar`;
+    toast(`ส่งออกปฏิทิน ${events.length} รายการแล้ว`);
+  }catch(error){feedback.textContent=error.message || 'ส่งออกไม่สำเร็จ กรุณาลองใหม่';}
+  finally{calendarExportBusy = false; updateCalendarExportCount();}
+});
+
+// Gemini receives only an explicit learning-data projection after the user opts in.
+let geminiController=null,geminiProgressTimer=null,geminiOpenGeneration=0;
+const geminiProgressMessages=[['นวลกำลังอ่านข้อมูลการเรียน','รวบรวมเกรด คะแนน และเป้าหมายที่เลือก'],['กำลังมองหารูปแบบ','เปรียบเทียบจุดแข็งและวิชาที่ควรโฟกัส'],['กำลังจัดลำดับสิ่งสำคัญ','เลือกหัวข้อและแบบฝึกที่เหมาะกับเวลาของคุณ'],['กำลังสร้างแผนส่วนตัว','เรียบเรียงคำแนะนำและแผนอ่านหนังสือรายสัปดาห์']];
+function setGeminiProcessing(state='idle'){
+  clearInterval(geminiProgressTimer);geminiProgressTimer=null;
+  const panel=document.getElementById('gemini-processing'),form=document.getElementById('gemini-form');if(!panel||!form)return;
+  if(state==='idle'||state==='done'){panel.hidden=true;form.hidden=state==='done';return;}
+  form.hidden=true;panel.hidden=false;
+  panel.setAttribute('aria-busy', String(state==='loading'));
+  const title=document.getElementById('gemini-processing-title'),text=document.getElementById('gemini-processing-text');
+  let index=0;const show=()=>{title.textContent=geminiProgressMessages[index][0];text.textContent=geminiProgressMessages[index][1];index=(index+1)%geminiProgressMessages.length;};show();geminiProgressTimer=setInterval(show,4200);
+}
+function cancelGeminiRequest(){geminiOpenGeneration++;geminiController?.abort();geminiController=null;const button=document.getElementById('gemini-generate');if(button)button.disabled=false;setGeminiProcessing('idle');}
+const geminiFeedback=message=>document.getElementById('gemini-feedback').textContent=message;
+const geminiSelectedScope=()=>document.getElementById('gemini-scope').value;
+const getGeminiContext=()=>({...buildCoachContext(appData,{scope:geminiSelectedScope(),termId:currentTermId,subjectId:currentSubjId,
+  hours:Number(document.getElementById('gemini-hours').value),focus:document.getElementById('gemini-focus').value,includeNotes:document.getElementById('gemini-notes').checked},s=>{
+    const result=calcSubject(s);return {letter:scoreToGrade(result.score,s).letter,score:s.quickMode?null:result.score,finalized:isFinalized(s)};
+  }),search:document.getElementById('gemini-search').checked,consent:document.getElementById('gemini-consent').checked});
+function updateGeminiScope(){
+  try{const data=getGeminiContext();const courses=data.terms.reduce((n,t)=>n+t.subjects.length,0);document.getElementById('gemini-data-summary').textContent=`ใช้ข้อมูล ${data.terms.length} เทอม · ${courses} วิชา · เทียบกับประวัติการเรียนที่บันทึกไว้`;}
+  catch(error){document.getElementById('gemini-data-summary').textContent=error.message;}
+}
+window.openGeminiCoach=async(scope)=>{
+  if (activeModal?.id === 'gemini-modal') return;
+  cancelGeminiRequest();
+  const generation = geminiOpenGeneration;
+  document.getElementById('gemini-result-actions').hidden = true;
+  const selected=scope || (currentView==='subject'?'subject':currentView==='analytics'?'all':'term');
+  const select=document.getElementById('gemini-scope');select.querySelector('option[value="subject"]').disabled=!getSubject();select.value=selected==='subject'&&!getSubject()?'term':selected;
+  document.getElementById('gemini-consent').checked=false;document.getElementById('gemini-result').replaceChildren();document.querySelector('.gemini-options').open=false;
+  geminiFeedback('');updateGeminiScope();openModal('gemini-modal');
+  try{const response=await fetch('/api/ai/analyze',{cache:'no-store'}),status=await response.json();if(generation!==geminiOpenGeneration)return;const search=document.getElementById('gemini-search');search.disabled=!status.searchAvailable;search.checked=!!status.searchAvailable;
+    if(!status.configured)geminiFeedback('ส่วนวิเคราะห์ยังไม่เปิดใช้งาน');else if(!status.searchAvailable)search.closest('label').title='แพ็กเกจปัจจุบันยังไม่รองรับการค้นเว็บ';}catch{geminiFeedback('ตรวจการเชื่อมต่อ Gemini ไม่สำเร็จ กรุณาลองอีกครั้ง');}
+};
+['gemini-scope','gemini-notes','gemini-search'].forEach(id=>document.getElementById(id)?.addEventListener('change',updateGeminiScope));
+let historyDatabase;
+try { historyDatabase = window.indexedDB; } catch {}
+const geminiHistoryStore = createAiHistoryStore({
+  database: historyDatabase,
+  readLegacy(key) { try { return normalizeAiHistory(JSON.parse(storageGet(key) || '[]')); } catch { return []; } },
+  writeLegacy: (key, history) => storageSet(key, JSON.stringify(history)),
+  clearLegacy: storageRemove
+});
+const historyFor = (owner, change) => owner
+  ? geminiHistoryStore(owner + ':gemini-logs:v1', change) : Promise.reject(new Error('ไม่พบข้อมูลบัญชี'));
+let historyRenderId = 0;
+async function renderGeminiLogs(){
+  const root = document.getElementById('gemini-log-list');
+  const clear = document.getElementById('btn-clear-gemini-logs');
+  const owner = dataKey(), renderId = ++historyRenderId;
+  clear.hidden = true;
+  root.textContent = 'กำลังเปิดประวัติ…';
+  let history;
+  try { history = await historyFor(owner); }
+  catch {
+    if (owner === dataKey() && renderId === historyRenderId) root.textContent = 'เปิดประวัติไม่ได้ กรุณาลองเปิดหน้านี้ใหม่';
+    return;
+  }
+  if (owner !== dataKey() || renderId !== historyRenderId) return;
+  clear.hidden = !history.length;
+  if(!history.length){root.innerHTML='<div class="gemini-log-empty">เมื่อวิเคราะห์สำเร็จ คำตอบจะปรากฏตรงนี้</div>';return;}
+  const scopeLabel={term:'เทอมที่เลือก',all:'ทุกเทอม',subject:'รายวิชา'};
+  root.innerHTML=history.map(entry=>`<button type="button" class="settings-row gemini-log-item" data-gemini-log="${escapeHTML(entry.id)}">
+    <span class="settings-row-icon icon-purple"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="m12 2 2.6 7.4L22 12l-7.4 2.6L12 22l-2.6-7.4L2 12l7.4-2.6z"/></svg></span>
+    <span class="settings-row-label gemini-log-copy"><strong>${escapeHTML(entry.headline || 'คำแนะนำจากนวล')}</strong><small>${new Date(entry.generatedAt).toLocaleString('th-TH',{timeZone:'Asia/Bangkok'})} · ${scopeLabel[entry.scope] || 'เทอมที่เลือก'} · ${entry.courseCount} วิชา</small></span>
+    <svg class="settings-row-chevron" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
+  </button>`).join('');
+  root.querySelectorAll('[data-gemini-log]').forEach(button=>button.addEventListener('click',()=>openGeminiLog(button.dataset.geminiLog)));
+}
+window.openGeminiLog = async id => {
+  const owner = dataKey();
+  try {
+    const history = await historyFor(owner);
+    if (owner !== dataKey() || activeModal?.id !== 'settings-gemini-history') return;
+    const entry = history.find(item => item.id === id);
+    if (!entry) { renderGeminiLogs(); toast('ไม่พบประวัติรายการนี้', true); return; }
+    document.getElementById('gemini-log-meta').textContent = `${new Date(entry.generatedAt).toLocaleString('th-TH',{timeZone:'Asia/Bangkok'})} · ${entry.courseCount} วิชา · ${entry.model}`;
+    document.getElementById('gemini-log-delete').dataset.logId = entry.id;
+    renderGeminiReport(entry.payload, {scope:entry.scope, terms:entry.terms}, 'gemini-log-result', false);
+    openModal('gemini-log-modal');
+  } catch { toast('เปิดประวัติรายการนี้ไม่ได้', true); }
+};
+async function updateGeminiHistory(button, change, message, close = false) {
+  if (button.disabled) return;
+  button.disabled = true;
+  const owner = dataKey();
+  try {
+    await historyFor(owner, change);
+    if (owner !== dataKey()) return;
+    if (close) closeModal('gemini-log-modal');
+    renderGeminiLogs();
+    toast(message);
+  } catch { toast('แก้ไขประวัติไม่ได้ กรุณาลองอีกครั้ง', true); }
+  finally { button.disabled = false; }
+}
+document.getElementById('gemini-log-delete').addEventListener('click', event => {
+  const button = event.currentTarget;
+  const id = button.dataset.logId;
+  updateGeminiHistory(button, list => list.filter(item => item.id !== id), 'ลบคำแนะนำแล้ว', true);
+});
+document.getElementById('btn-clear-gemini-logs').addEventListener('click', event => {
+  const button = event.currentTarget;
+  showConfirm('ล้างประวัติแผนการอ่าน', 'ลบคำแนะนำทั้งหมดที่เก็บในอุปกรณ์นี้หรือไม่?', 'delete',
+    () => updateGeminiHistory(button, () => [], 'ล้างประวัติแผนการอ่านแล้ว'));
+});
+const aiList = items => `<ul>${(items || []).map(text => `<li>${escapeHTML(text)}</li>`).join('')}</ul>`;
+const aiSafeUrl=value=>{try{const url=new URL(value);return url.protocol==='https:'?url.href:null;}catch{return null;}};
+function renderGeminiReport(payload,context,rootId='gemini-result',scroll=true){
+  const r=payload.report,byId=new Map(context.terms.flatMap(t=>t.subjects.map(s=>[s.id,s]))),badge={provided:'จากเนื้อหาที่คุณให้',inferred:'เสนอจากชื่อวิชา',source:'อ้างอิงข้อมูลที่ค้นพบ'};
+  const root=document.getElementById(rootId);
+  root.innerHTML=`<div class="gemini-report-head"><span class="gemini-eyebrow">คำแนะนำเฉพาะคุณ · ${escapeHTML(payload.model)}</span><h2>${escapeHTML(r.headline)}</h2><p>${escapeHTML(r.overview)}</p><small>วิเคราะห์ ${payload.courseCount} วิชา · ${new Date(payload.generatedAt).toLocaleString('th-TH',{timeZone:'Asia/Bangkok'})}</small></div>
+    <div class="gemini-two-col"><section class="gemini-block"><h3>จุดแข็งที่ต่อยอดได้</h3>${aiList(r.strengths)}</section><section class="gemini-block"><h3>จุดที่ควรตรวจและปรับปรุง</h3>${aiList(r.blindSpots)}</section></div>
+    <section class="gemini-block"><h3>เริ่มจากสิ่งเหล่านี้ก่อน</h3>${(r.priorities || []).map((p,i)=>`<article class="gemini-priority"><span>${i+1}</span><div><h4>${escapeHTML(p.title)}</h4><small>${escapeHTML(byId.get(p.courseId)?.name || '')}</small><p>${escapeHTML(p.rationale)}</p>${aiList(p.steps)}</div></article>`).join('')}</section>
+    <section><h3 class="gemini-section-title">รายละเอียดและหัวข้อเตรียมตัวรายวิชา</h3>${(r.courses || []).map(c=>{const subject=byId.get(c.courseId);return `<details class="gemini-course" ${context.scope==='subject'?'open':''}><summary><span>${escapeHTML(subject?.name || 'รายวิชา')}<small>${subject?.credits ?? 0} หน่วยกิต · เกรดที่บันทึก ${escapeHTML(subject?.grade || '-')}</small></span><span aria-hidden="true">＋</span></summary><div class="gemini-course-body"><p>${escapeHTML(c.summary)}</p><h4>สิ่งที่เห็นจากข้อมูล</h4>${aiList(c.observedFacts)}<h4>เนื้อหาที่ควรเตรียมและทบทวน</h4>${(c.topics || []).map(t=>`<article class="gemini-topic"><span class="gemini-basis">${badge[t.basis] || badge.inferred}</span><h4>${escapeHTML(t.topic)}</h4><p>${escapeHTML(t.why)}</p><p><strong>ลองฝึก:</strong> ${escapeHTML(t.practice)}</p></article>`).join('')}<h4>แผนปรับปรุงวิชานี้</h4>${aiList(c.prepSteps)}<p class="gemini-target-advice">${escapeHTML(c.targetAdvice)}</p></div></details>`;}).join('')}</section>
+    <section class="gemini-block"><h3>แผนการอ่านหนังสือส่วนตัว</h3><div class="gemini-weeks">${(r.weeklyPlan || []).map(w=>`<article><small>${escapeHTML(w.week)} · ${Number(w.hours)} ชั่วโมง</small><h4>${escapeHTML(w.focus)}</h4>${aiList(w.actions)}</article>`).join('')}</div></section>
+    <div class="gemini-two-col"><section class="gemini-block"><h3>ข้อมูลที่ช่วยให้แนะนำได้ตรงขึ้น</h3>${aiList(r.followUpQuestions)}</section><section class="gemini-block"><h3>ข้อจำกัดของการวิเคราะห์ครั้งนี้</h3>${aiList(r.limitations)}</section></div>
+    ${(payload.sources || []).length?`<section class="gemini-block"><h3>แหล่งข้อมูลที่ค้นพบ</h3><ul>${payload.sources.map(s=>{const url=aiSafeUrl(s.url);return url?`<li><a href="${escapeHTML(url)}" target="_blank" rel="noopener noreferrer">${escapeHTML(s.title)}</a></li>`:'';}).join('')}</ul></section>`:''}
+    <p class="gemini-report-notice">คำแนะนำจาก AI อาจคลาดเคลื่อน หัวข้อที่เสนอจากชื่อวิชาไม่ใช่คำยืนยันเนื้อหาสอนหรือข้อสอบ ตรวจสอบกับเอกสารและอาจารย์ก่อนใช้อ้างอิง</p>`;
+  if(payload.searchEntryPoint){const frame=document.createElement('iframe');frame.title='Google Search suggestions';frame.setAttribute('sandbox','allow-popups allow-popups-to-escape-sandbox');frame.referrerPolicy='no-referrer';frame.className='gemini-search-suggestions';frame.srcdoc='<!doctype html><meta charset="utf-8">'+payload.searchEntryPoint;root.appendChild(frame);}
+  if(scroll)root.scrollIntoView({behavior:'smooth',block:'start'});
+}
+document.getElementById('gemini-form')?.addEventListener('submit',async event=>{
+  event.preventDefault();if(geminiController)return;
+  let context;try{context=getGeminiContext();if(!context.consent)throw new Error('ยืนยันการส่งข้อมูลที่เลือกให้ Gemini ก่อนเริ่มวิเคราะห์');}catch(error){geminiFeedback(error.message);return;}
+  const owner=dataKey(),controller=new AbortController();geminiController=controller;document.getElementById('gemini-generate').disabled=true;
+  document.getElementById('gemini-result').replaceChildren();document.getElementById('gemini-result-actions').hidden=true;geminiFeedback('');setGeminiProcessing('loading');
+  const timer=setTimeout(()=>controller.abort(),170000);
+  try{
+    const response=await fetch('/api/ai/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(context),signal:controller.signal,cache:'no-store'}),payload=await response.json();
+    if(!response.ok)throw new Error(payload.error || 'วิเคราะห์ไม่สำเร็จ');
+    if(owner!==dataKey() || geminiController!==controller)return;
+    const entry = createAiHistoryEntry(payload, context);
+    const save = () => historyFor(owner, list => addAiHistoryEntry(list, entry));
+    let saved = false;
+    try { await save(); saved = true; } catch {}
+    if (owner !== dataKey() || geminiController !== controller) return;
+    setGeminiProcessing('done');
+    renderGeminiReport(payload, context);
+    const actions = document.getElementById('gemini-result-actions');
+    const retry = document.getElementById('gemini-save-retry');
+    const showSavedState = () => {
+      geminiFeedback(saved ? 'บันทึกในประวัติคำแนะนำของอุปกรณ์นี้แล้ว' : 'ยังบันทึกคำแนะนำไม่ได้ ลองบันทึกอีกครั้งได้โดยไม่ต้องวิเคราะห์ใหม่');
+      retry.hidden = saved;
+      document.getElementById('gemini-open-history').hidden = !saved;
+      actions.hidden = false;
+    };
+    showSavedState();
+    retry.onclick = async () => {
+      if (retry.disabled || owner !== dataKey()) return;
+      retry.disabled = true;
+      try {
+        await save();
+        saved = true;
+        if (owner === dataKey() && activeModal?.id === 'gemini-modal') showSavedState();
+      } catch { toast('ยังบันทึกประวัติไม่ได้', true); }
+      finally { retry.disabled = false; }
+    };
+  }catch(error){if(geminiController===controller){setGeminiProcessing('idle');geminiFeedback(error.name==='AbortError'?'การวิเคราะห์ถูกยกเลิกหรือใช้เวลานานเกินไป กรุณาลองใหม่':error.message);}}
+  finally{clearTimeout(timer);if(geminiController===controller){geminiController=null;document.getElementById('gemini-generate').disabled=false;}}
+});
+
+let installPrompt = null;
+let pwaRegistration;
+const nativeInstall = document.getElementById('btn-pwa-native-install');
+const installStatus = document.getElementById('pwa-install-status');
+const updatePwaButton = document.getElementById('btn-pwa-check-update');
+const offlineSummary = document.getElementById('pwa-offline-summary');
+const offlineDetail = document.getElementById('pwa-offline-detail');
+let checkingPwaUpdate = false;
+const standalone = matchMedia('(display-mode: standalone)');
+const isInstalled = () => standalone.matches || navigator.standalone === true;
+const refreshInstallState = () => {
+  const installed = isInstalled();
+  const offline = !navigator.onLine;
+  const shellReady = !!navigator.serviceWorker?.controller;
+  nativeInstall.hidden = installed || offline || !installPrompt;
+  updatePwaButton.disabled = offline || checkingPwaUpdate || !pwaRegistration;
+  document.getElementById('pwa-update-summary').textContent = offline ? 'เชื่อมต่ออินเทอร์เน็ตเพื่อตรวจอัปเดต'
+    : checkingPwaUpdate ? 'กำลังตรวจหาเวอร์ชันใหม่…'
+    : pwaRegistration ? 'ตรวจหาเวอร์ชันล่าสุดของ UniGrade' : 'ระบบอัปเดตยังไม่พร้อมในเบราว์เซอร์นี้';
+  document.getElementById('pwa-offline-notice').hidden = !offline;
+  offlineSummary.textContent = shellReady ? 'ไฟล์แอปพร้อมสำหรับเปิดแบบออฟไลน์' : 'เบราว์เซอร์ยังไม่ได้เตรียมแอปสำหรับเปิดแบบออฟไลน์';
+  offlineDetail.textContent = shellReady
+    ? 'เปิดข้อมูลการเรียนที่เคยบันทึกบนอุปกรณ์นี้ได้เมื่อบัญชีพร้อมใช้งาน การซิงก์ Google, BUU REG และนวลช่วยคิดต้องใช้อินเทอร์เน็ต'
+    : 'เชื่อมต่ออินเทอร์เน็ตแล้วเปิด UniGrade ให้โหลดเสร็จ หากยังไม่พร้อม เบราว์เซอร์นี้อาจยังเปิดแอปใหม่ขณะออฟไลน์ไม่ได้';
+  document.getElementById('pwa-installed-message').hidden = !installed;
+  document.documentElement.classList.toggle('ios-standalone', navigator.standalone === true);
+};
+refreshInstallState();
+standalone.addEventListener?.('change', refreshInstallState);
+window.addEventListener('beforeinstallprompt', event => {
+  event.preventDefault();
+  installPrompt = event;
+  refreshInstallState();
+});
+window.addEventListener('appinstalled', () => {
+  installPrompt = null;
+  refreshInstallState();
+  installStatus.textContent = 'ติดตั้ง UniGrade แล้ว';
+});
+document.getElementById('btn-pwa-install').addEventListener('click', () => {
+  openModal('pwa-install-modal');
+});
+nativeInstall.addEventListener('click', async () => {
+  const prompt = installPrompt;
+  if (!prompt || !navigator.onLine) return;
+  installPrompt = null;
+  refreshInstallState();
+  try {
+    const result = await prompt.prompt();
+    const choice = result ?? await prompt.userChoice;
+    if (isInstalled()) return;
+    installStatus.textContent = choice?.outcome === 'dismissed'
+      ? 'ยังไม่ได้ติดตั้ง เปิดวิธีติดตั้งด้านบนได้ทุกเมื่อ'
+      : 'ส่งคำขอติดตั้งแล้ว';
+  } catch {
+    installStatus.textContent = 'เปิดวิธีติดตั้งจากเมนูเบราว์เซอร์ด้านบนเพื่อดำเนินการต่อ';
+  }
+});
+updatePwaButton.addEventListener('click', async () => {
+  if (updatePwaButton.disabled) return;
+  if (pwaRegistration.waiting) { openModal('pwa-update-modal'); return; }
+  checkingPwaUpdate = true;
+  refreshInstallState();
+  installStatus.textContent = '';
+  try {
+    await pwaRegistration.update();
+    const installing = pwaRegistration.installing;
+    if (installing?.state === 'installing') {
+      await new Promise(resolve => {
+        const done = () => {
+          if (installing.state === 'installing') return;
+          installing.removeEventListener('statechange', done);
+          resolve();
+        };
+        installing.addEventListener('statechange', done);
+        done();
+      });
+    }
+    if (!navigator.onLine || activeModal?.id !== 'pwa-install-modal') return;
+    if (pwaRegistration.waiting) {
+      installStatus.textContent = '';
+      openModal('pwa-update-modal');
+    } else {
+      installStatus.textContent = 'ตอนนี้ใช้เวอร์ชันล่าสุดแล้ว';
+    }
+  } catch {
+    if (navigator.onLine) installStatus.textContent = 'ตรวจอัปเดตไม่สำเร็จ กรุณาลองใหม่';
+  } finally {
+    checkingPwaUpdate = false;
+    refreshInstallState();
+  }
+});
+document.getElementById('btn-pwa-apply-update').addEventListener('click', async event => {
+  const button = event.currentTarget;
+  if (subjectDraft || window.unsavedLocal || (localDirty && !await flushSync())) {
+    toast('บันทึกงานที่ค้างอยู่ก่อนอัปเดต', true);
+    return;
+  }
+  if (activeModal?.id !== 'pwa-update-modal') return;
+  const worker = pwaRegistration?.waiting;
+  if (!worker) { location.reload(); return; }
+  button.disabled = true;
+  navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), {once:true});
+  worker.postMessage({type:'ACTIVATE_UPDATE'});
+});
+const updateConnectionStatus = () => {
+  const offline = !navigator.onLine;
+  document.documentElement.toggleAttribute('data-offline', offline);
+  document.getElementById('offline-status').hidden = !offline;
+  for (const id of ['btn-login-google', 'btn-login-reg', 'btn-sync-google']) document.getElementById(id).disabled = offline;
+  const connect = document.getElementById('buu-connect');
+  connect.disabled = offline || !!buuController;
+  if (offline && activeModal?.id === 'buu-modal') buuStatus('ออฟไลน์ · เชื่อมต่ออินเทอร์เน็ตก่อนดึงข้อมูลจาก BUU REG', true);
+  if (!offline && activeModal?.id === 'buu-modal' && !buuController && !buuPending) buuStatus('');
+  renderRegSyncStatus();
+  updateShareAvailability();
+  updatePdfActions();
+  if (offline) installStatus.textContent = '';
+  refreshInstallState();
+};
+window.addEventListener('online', updateConnectionStatus);
+window.addEventListener('offline', updateConnectionStatus);
+updateConnectionStatus();
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('controllerchange', refreshInstallState);
+  navigator.serviceWorker.register('./unigrade-sw.js').then(registration => {
+    pwaRegistration = registration;
+    refreshInstallState();
+  }).catch(error => console.warn('Offline shell unavailable', error));
+}
+
+if (!checkShareLink()) restoreAppSession();

@@ -117,7 +117,6 @@ body { background: var(--bg-bottom); }
 #login-view .login-card > div:first-child { justify-content: flex-start !important; }
 #login-view .login-card h1 { font-size: 30px !important; line-height: 1.4; margin-top: 8px; }
 #login-view .login-card p { font-weight: 400 !important; line-height: 1.7; }
-#login-view .login-card img { width: 68px !important; height: 68px !important; border-radius: 16px !important; box-shadow: none !important; }
 #login-view #btn-login-google { justify-content: center; background: var(--glass-bg) !important; }
 #btn-login-guest { font-size: 13px !important; color: var(--accent) !important; }
 @media (max-width: 900px) {
@@ -455,9 +454,8 @@ button, [role="button"], input, select, textarea { scroll-margin: 12px; }
 }
 
 @keyframes termPageChange {
-  0% { opacity: .35; transform: translateY(10px); filter: blur(2px); }
-  55% { opacity: 1; filter: blur(0); }
-  100% { opacity: 1; transform: translateY(0); filter: blur(0); }
+  0% { opacity: .6; }
+  100% { opacity: 1; }
 }
 @keyframes termTriggerChange {
   0%, 100% { transform: scale(1); }

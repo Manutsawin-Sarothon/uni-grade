@@ -1,0 +1,17 @@
+{
+  "name": "unigrade",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --check app.js && node tests/regression.cjs && node --test tests/buu-*.test.mjs"
+  },
+  "dependencies": {
+    "@ai-sdk/google": "^4.0.114",
+    "ai": "^7.0.165",
+    "cheerio": "1.0.0",
+    "zod": "^4.6.7"
+  },
+  "engines": {
+    "node": "24.x"
+  }
+}
