@@ -1,4 +1,4 @@
-import { mergeBuuTerms } from './buu-import.js';
+import { mergeBuuTerms } from './buu-import.js?v=2';
 export function normalizeRegSync(value){
   if(!value || !/^[a-f0-9]{64}$/.test(value.accountKey || ''))return null;
   return {accountKey:value.accountKey,enabled:value.enabled===true,allTerms:value.allTerms===true,

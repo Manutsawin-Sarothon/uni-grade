@@ -9,6 +9,8 @@ run(fs.readFileSync(path.join(__dirname,'../buu-sync.js'),'utf8').split('export 
 run(`const appId='test';let auth={currentUser:{}},db={},userId='user-a',syncTimer,unsubSnapshot,currentTermId=1,currentSubjId=null,currentView='dashboard',subjectDraft=null,isAppStarted=false;let appData;`);
 run(src.slice(src.indexOf('const GP ='),src.indexOf('const UI_ICONS =')));
 run(`const getBoundaries=s=>s?.customBoundaries||DEFAULT_BOUNDARY;`);
+const calendarExport = fs.readFileSync(path.join(__dirname,'../calendar-export.js'),'utf8');
+run(calendarExport.slice(0,calendarExport.indexOf('const compactDate')).replace('export ',''));
 run(src.slice(src.indexOf('let lastGeneratedId'),src.indexOf('// ─── UI Component helpers')));
 run(src.slice(src.indexOf('let _calcCache ='),src.indexOf('// ─── SWIPE TO GO BACK')));
 run(src.slice(src.indexOf('const parseCSV ='),src.indexOf("document.getElementById('csv-upload')?.addEventListener")));
@@ -79,6 +81,21 @@ check('withdrawn course not finalized',()=>assert.equal(run(`isFinalized({quickM
 check('special REG grades excluded from GPA',()=>assert.equal(run(`calcTermGPA({id:45,subjects:[{id:46,credits:3,quickMode:true,quickGrade:'S'},{id:47,credits:3,quickMode:true,quickGrade:'A'}]}).gpa`),4));
 check('special REG grade remains visible',()=>assert.equal(run(`scoreToGrade(null,{quickMode:true,quickGrade:'I'}).letter`),'I'));
 check('REG metadata survives normalization',()=>assert.equal(run(`normalizeAppData({terms:[{id:1,regTermKey:'1/2569',regAccountKey:'a'.repeat(64),subjects:[{id:2,regCode:'88810065',quickMode:true,quickGrade:'S'}]}]}).terms[0].subjects[0].regCode`),'88810065'));
+check('invalid backup deadlines are rejected, and old saved data clears only the invalid date',()=>{
+  const raw={terms:[{id:1,subjects:[{id:2,categories:[{id:3,items:[
+    {id:4,deadline:'2099-02-30',score:9},{id:5,deadline:'2028-02-29'},{id:6,deadline:''}
+  ]}]}]}]};
+  const expression=JSON.stringify(raw);
+  assert.throws(()=>run(`normalizeAppData(${expression},{strictDeadlines:true})`),{code:'INVALID_DEADLINE'});
+  assert.equal(run(`normalizeAppData(${expression}).terms[0].subjects[0].categories[0].items.map(i=>i.deadline).join('|')`),'|2028-02-29|');
+  raw.terms[0].subjects[0].categories[0].items[0].deadline='2099-02-28';
+  assert.equal(run(`normalizeAppData(${JSON.stringify(raw)},{strictDeadlines:true}).terms[0].subjects[0].categories[0].items[0].deadline`),'2099-02-28');
+});
+check('W and S display saved results and are excluded from GPA',()=>{
+  assert.match(run("courseResultStatusHtml({quickMode:true,quickGrade:'W'},null)"),/ถอนรายวิชา/);
+  assert.match(run("courseResultStatusHtml({quickMode:true,quickGrade:'S'},null)"),/ผ่าน/);
+  assert.equal(run("calcTermGPA({subjects:[{quickMode:true,quickGrade:'W',credits:3},{quickMode:true,quickGrade:'S',credits:3}]}).gpa"),null);
+});
 check('zero GPA target preserved',()=>assert.equal(run(`normalizeAppData({terms:[],gpaTarget:0}).gpaTarget`),0));
 check('malformed subject rejected',()=>assert.throws(()=>run(`normalizeAppData({terms:[{id:1,subjects:[null]}]})`)));
 check('duplicate IDs remapped',()=>assert.equal(run(`(()=>{const d=normalizeAppData({terms:[{id:1,subjects:[{id:2},{id:2}]}]});return d.terms[0].subjects[0].id!==d.terms[0].subjects[1].id;})()`),true));
@@ -149,6 +166,22 @@ check('storage keys separate guest and accounts',()=>{run(`storageSet('guest_mod
      localStorage.setItem=()=>{throw new Error('QuotaExceededError')};
      try { localDirty=false;return saveData({requireLocal:true})===false && !localDirty; }
      finally { localStorage.setItem=impl; }
+   })()`),true);
+ });
+ check('a backup that cannot be saved does not replace the current account or queue cloud sync',()=>{
+   run(src.slice(src.indexOf('const preserveCurrent ='),src.indexOf("document.getElementById('btn-restore')")));
+   assert.equal(run(`(()=>{
+     const previous = appData;
+     const impl = localStorage.setItem;
+     localDirty = false;
+     localStorage.setItem = (key,value) => {
+       if(key === dataKey()) throw new Error('QuotaExceededError');
+       impl(key,value);
+     };
+     try {
+       mergeImported({terms:[{id:901,name:'Imported',subjects:[]}]});
+       return appData === previous && !localDirty && storageGet(dataKey()+':recovery') === JSON.stringify(previous);
+     } finally { localStorage.setItem = impl; }
    })()`),true);
  });
  check('storage failure is handled',()=>{run(`localStorage.setItem=()=>{throw new Error('QuotaExceededError')}`);assert.equal(run(`storageSet('test','x')`),false);});

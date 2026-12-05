@@ -1,0 +1,312 @@
+{
+  "browser": [
+    {
+      "name": "data-files",
+      "status": "PASS",
+      "checks": [
+        "backup export, invalid JSON, cancel, duplicate-ID import and recovery snapshot",
+        "CSV quoted name, partial invalid rows and F with zero credits",
+        "calendar export filters past events, escapes punctuation and preserves exclusive end date",
+        "Guest cannot create a cloud link; printable report honours hiding grades"
+      ]
+    },
+    {
+      "name": "calculations",
+      "status": "PASS",
+      "checks": [
+        "GPA current 3.75 and cumulative 3.17 exclude W, S and incomplete course",
+        "per-course A and B+ goals predict 35/50 and 30/50",
+        "custom grade boundary rejects a tie and recalculates the target",
+        "score and weight exceeding limits rejected; valid final score updates GPA to 3.86",
+        "GPA target slider saves 4.00 and analytics switches to historical 2.00"
+      ]
+    },
+    {
+      "name": "terms-profile",
+      "status": "PASS",
+      "checks": [
+        "create, rename, cancel and confirm deletion of a term",
+        "profile name, required course name, invalid REG code, course save and notes",
+        "duplicate creates independent ID; delete affects only the selected copy"
+      ]
+    }
+  ],
+  "integrations": [
+    {
+      "name": "gemini-mock",
+      "status": "PASS",
+      "checks": [
+        "Gemini consent, no default notes, optional notes, simulated error/retry, report, IndexedDB history and deletion"
+      ]
+    },
+    {
+      "name": "buu-mock",
+      "status": "PASS",
+      "checks": [
+        "REG invalid student ID blocked and simulated failed sign-in preserves data",
+        "REG preview, selective import, duplicate protection, pending result and no credential in app data",
+        "REG update-only option changes matched grade and credits without duplication",
+        "calendar-only preview rejects no selection; imported event and filter work"
+      ]
+    }
+  ],
+  "extra": [
+    {
+      "name": "profile-image",
+      "status": "PASS",
+      "checks": [
+        "profile avatar upload, bad MIME rejection and restore default"
+      ]
+    },
+    {
+      "name": "install-logout",
+      "status": "PASS",
+      "checks": [
+        "install guidance and web app manifest are available in browser",
+        "Guest logout preserves local study data and reopening restores GPA"
+      ]
+    },
+    {
+      "name": "grade-modes",
+      "status": "PASS",
+      "checks": [
+        "switch grade modes preserves detailed scores; exclusion toggle changes stored score eligibility",
+        "hide grades persists, hides analytics and blocks grade editing"
+      ]
+    }
+  ],
+  "server": [
+    {
+      "name": "REG import HTTP method, origin, content type, payload limit and JSON validation",
+      "status": "PASS"
+    },
+    {
+      "name": "REG refresh HTTP method, origin, content type, payload limit and JSON validation",
+      "status": "PASS"
+    },
+    {
+      "name": "Gemini HTTP method, origin, content type, payload limit and JSON validation",
+      "status": "PASS"
+    },
+    {
+      "name": "REG malformed login and missing refresh session have no remote effect",
+      "status": "PASS"
+    },
+    {
+      "name": "REG remembered session bound to host, user and REG account; disconnect clears cookie",
+      "status": "PASS"
+    },
+    {
+      "name": "REG grade parser recognizes published, pending, hidden and rejects duplicate and altered formats",
+      "status": "PASS"
+    },
+    {
+      "name": "REG calendar parser rejects nonexistent dates and reversed periods",
+      "status": "PASS"
+    },
+    {
+      "name": "REG refresh matches account and term selection, saves published grade, preserves notes and pending state",
+      "status": "PASS"
+    },
+    {
+      "name": "Gemini rejects no consent, absent configuration, empty course list and invalid study hours",
+      "status": "PASS"
+    },
+    {
+      "name": "Gemini report rejects missing course and excess study time; accepts valid model mock",
+      "status": "PASS"
+    },
+    {
+      "name": "REPRODUCED: REG merges distinct course codes when course titles are identical",
+      "status": "REPRODUCED_DEFECT"
+    },
+    {
+      "name": "server tests make no external requests",
+      "status": "PASS"
+    }
+  ],
+  "faults": [
+    {
+      "name": "invalid-date",
+      "status": "REPRODUCED_DEFECT",
+      "checks": [
+        "REPRODUCED: invalid backup deadline is accepted and visible in calendar but omitted from ICS"
+      ]
+    },
+    {
+      "name": "special-grades",
+      "status": "REPRODUCED_DEFECT",
+      "checks": [
+        "REPRODUCED: saved W and S are marked as no grade in the course list"
+      ]
+    },
+    {
+      "name": "storage-failure",
+      "status": "REPRODUCED_DEFECT",
+      "checks": [
+        "REPRODUCED: backup import claims success with guest storage blocked, then disappears on reload"
+      ]
+    },
+    {
+      "name": "actual-renderers",
+      "status": "PASS",
+      "checks": [
+        "actual Chart.js trend contains calculated semester GPA",
+        "actual generated PDF download has PDF header and rendered content"
+      ]
+    }
+  ],
+  "priorRegressionReplay": {
+    "pin-auto": [
+      "WebKit 5 digits automatic unlock passed ",
+      "Chrome 4 digits old record automatic unlock passed legacy length migration",
+      "WebKit 6 digits automatic unlock passed ",
+      "WebKit 5 digits old record automatic unlock passed legacy length migration",
+      "Chrome keyboard 6 digits old record automatic unlock passed legacy length migration",
+      "Chrome 4 digits automatic unlock passed"
+    ],
+    "course-sort": [
+      "chrome-mobile passed all sort directions, persistence, privacy, manual order, switching terms and empty state",
+      "webkit-mobile passed all sort directions, persistence, privacy, manual order, switching terms and empty state",
+      "chrome-desktop passed all sort directions, persistence, privacy, manual order, switching terms and empty state"
+    ],
+    "grade-goal": [
+      "before chrome-desktop 901 {",
+      "  radius: '16px',",
+      "  padding: '16px',",
+      "  buttonWidth: 52.375,",
+      "  buttonHeight: 44,",
+      "  border: '1px'",
+      "}",
+      "before webkit-mobile 375 {",
+      "  radius: '16px',",
+      "  padding: '16px',",
+      "  buttonWidth: 70.921875,",
+      "  buttonHeight: 44,",
+      "  border: '1px'",
+      "}",
+      "before chrome-mobile 320 {",
+      "  radius: '16px',",
+      "  padding: '16px',",
+      "  buttonWidth: 58.71875,",
+      "  buttonHeight: 44,",
+      "  border: '1px'",
+      "}",
+      "before chrome-mobile 390 {",
+      "  radius: '16px',",
+      "  padding: '16px',",
+      "  buttonWidth: 74.25,",
+      "  buttonHeight: 44,",
+      "  border: '1px'",
+      "}",
+      "before webkit-mobile 720 {",
+      "  radius: '16px',",
+      "  padding: '16px',",
+      "  buttonWidth: 75.875,",
+      "  buttonHeight: 44,",
+      "  border: '1px'",
+      "}",
+      "before chrome-mobile 430 {",
+      "  radius: '16px',",
+      "  padding: '16px',",
+      "  buttonWidth: 84.25,",
+      "  buttonHeight: 44,",
+      "  border: '1px'",
+      "}",
+      "before webkit-mobile 768 {",
+      "  radius: '16px',",
+      "  padding: '16px',",
+      "  buttonWidth: 81.875,",
+      "  buttonHeight: 44,",
+      "  border: '1px'",
+      "}",
+      "before chrome-desktop 1100 {",
+      "  radius: '16px',",
+      "  padding: '16px',",
+      "  buttonWidth: 70.21875,",
+      "  buttonHeight: 44,",
+      "  border: '1px'",
+      "}",
+      "before chrome-desktop 1101 {",
+      "  radius: '16px',",
+      "  padding: '16px',",
+      "  buttonWidth: 70.296875,",
+      "  buttonHeight: 44,",
+      "  border: '1px'",
+      "}",
+      "before webkit-mobile 900 {",
+      "  radius: '16px',",
+      "  padding: '16px',",
+      "  buttonWidth: 98.375,",
+      "  buttonHeight: 44,",
+      "  border: '1px'",
+      "}",
+      "before chrome-desktop 1440 {",
+      "  radius: '16px',",
+      "  padding: '16px',",
+      "  buttonWidth: 45.796875,",
+      "  buttonHeight: 44,",
+      "  border: '1px'",
+      "}"
+    ],
+    "offline": [
+      "PWA cache contains all revised assets and offline navigation passed"
+    ]
+  },
+  "repositorySuite": [
+    "> test",
+    "> node --check app.js && node tests/regression.cjs && node --test tests/buu-*.test.mjs",
+    "",
+    "PASS GPA trend orders dated terms from oldest to newest without moving undated terms",
+    "PASS GPA target page renders with and without pending courses",
+    "PASS GPA target reaction follows the selected goal grade",
+    "PASS GPA target slider snaps to half-point stops",
+    "PASS custom boundaries survive load",
+    "PASS remote replacement does not reuse stale cache",
+    "PASS unfinished course excluded from final GPA",
+    "PASS weighted completed GPA 3.75",
+    "PASS F-only term remains 0.00",
+    "PASS withdrawn course not finalized",
+    "PASS special REG grades excluded from GPA",
+    "PASS special REG grade remains visible",
+    "PASS REG metadata survives normalization",
+    "PASS zero GPA target preserved",
+    "PASS malformed subject rejected",
+    "PASS duplicate IDs remapped",
+    "PASS import score clamped to maximum",
+    "PASS CSV supports quoted commas/newlines/escaped quotes",
+    "PASS CSV preserves zero credit",
+    "PASS CSV rejects invalid grades and credits",
+    "PASS CSV rejects unclosed quotes",
+    "PASS course sorting is stable, keeps unranked courses last and preserves the stored order",
+    "PASS required 3.20 rounds up to B+",
+    "PASS storage keys separate guest and accounts",
+    "PASS transaction writes first revision",
+    "PASS stale client cannot overwrite newer remote data",
+    "PASS cloud snapshot clears calculation cache",
+    "PASS PIN v2 cleared on logout",
+    "PASS sync guard rejects oversized documents",
+    "PASS legacy account data is not migrated into Guest",
+    "PASS different accounts have different storage keys",
+    "PASS guest never requires a Firebase user",
+    "PASS remote updates preserve the open subject draft and its original term",
+    "PASS a rejected local draft save does not queue a cloud write",
+    "PASS storage failure is handled",
+    "35 checks passed",
+    "✔ share IDs contain only a random reference (6.647036ms)",
+    "✔ hidden-grade snapshots remove GPA, grade and all other personal fields (1.051593ms)",
+    "✔ grade reports validate numbers, course limits and unknown grades (0.220259ms)",
+    "ℹ tests 3",
+    "ℹ suites 0",
+    "ℹ pass 3",
+    "ℹ fail 0",
+    "ℹ cancelled 0",
+    "ℹ skipped 0",
+    "ℹ todo 0",
+    "ℹ duration_ms 133.760318"
+  ],
+  "projectRuntimeVerification": {
+    "node": "24.23.0",
+    "passed": 38
+  }
+}

@@ -1,5 +1,5 @@
 const isoDate = /^\d{4}-\d{2}-\d{2}$/;
-const validDate = value => isoDate.test(value || '') && Number.isFinite(Date.parse(value+'T00:00:00Z')) && new Date(value+'T00:00:00Z').toISOString().slice(0,10)===value;
+export const isCalendarDate = value => typeof value === 'string' && isoDate.test(value) && Number.isFinite(Date.parse(value+'T00:00:00Z')) && new Date(value+'T00:00:00Z').toISOString().slice(0,10)===value;
 const compactDate = value => value.replaceAll('-','');
 const nextDay = value => new Date(Date.parse(value+'T00:00:00Z')+86400000).toISOString().slice(0,10);
 const utc = value => new Date(value).toISOString().replace(/[-:]/g,'').replace(/\.\d{3}Z$/,'Z');
@@ -23,7 +23,7 @@ export function collectCalendarEvents({calendar,term},{includeReg=true,includeCo
   }
   if(includeCourse && term){
     for(const subject of term.subjects || [])for(const category of subject.categories || [])for(const item of category.items || []){
-      if(!validDate(item.deadline))continue;
+      if(!isCalendarDate(item.deadline))continue;
       if(!includePast && Date.parse(item.deadline+'T23:59:59+07:00')<now.getTime())continue;
       events.push({key:`course:${term.id}:${subject.id}:${category.id}:${item.id}`,title:`${item.name || 'กำหนดส่งงาน'} · ${subject.name}`,
         start:item.deadline,end:nextDay(item.deadline),allDay:true,description:`UniGrade · ${term.name} · ${category.name || 'งานและสอบ'}`});

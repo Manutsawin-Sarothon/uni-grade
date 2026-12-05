@@ -199,6 +199,12 @@
   .subject-sort label { flex: none; }
   .subject-sort #subject-sort { width: min(100%, 222px); }
 
+  .subject-section-head,
+  .subject-score-actions { flex-wrap: wrap; }
+  .subject-score-actions { display: flex; align-items: center; gap: 8px; }
+  .subject-score-actions :is(.btn, .text-link) { min-height: 44px; font-size: 13px; }
+  .subject-score-actions [hidden] { display: none; }
+
   #btn-edit-subject {
     background: var(--liquid-accent);
     color: var(--ink);
@@ -209,8 +215,19 @@
     align-content: center;
   }
 
-  @media (width > 900px) and (max-width: 1100px) {
-    #final-target-btns { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  #view-subject .subject-plan-stack .subject-goal-card {
+    container: subject-goal / inline-size;
+    min-width: 0;
+    padding: 16px;
+    border: 1px solid var(--liquid-edge);
+    border-radius: 16px;
+  }
+
+  #final-target-btns { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  #final-target-btns .btn { min-height: 44px; border-radius: 11px; }
+
+  @container subject-goal (min-width: 387px) {
+    #final-target-btns { grid-template-columns: repeat(8, minmax(0, 1fr)); }
   }
 
   @media (max-width: 900px) {
@@ -255,6 +272,7 @@
       pointer-events: none;
     }
     #main-app #main-wrap { padding-bottom: calc(var(--mobile-dock-height) + 18px); }
+    .subject-exam-card { scroll-margin-block-end: calc(var(--mobile-dock-height) + 8px); }
     #main-app #apple-dock {
       padding: 4px;
       border-radius: 32px;
@@ -305,6 +323,8 @@
   }
 
   @media (max-width: 720px) {
+    #view-dashboard .dashboard-calendar-export { display: inline-flex; min-height: 44px; }
+
     #view-subject .subject-result-card {
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto;
