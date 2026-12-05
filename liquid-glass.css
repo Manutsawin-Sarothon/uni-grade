@@ -243,8 +243,14 @@
       backdrop-filter: none;
     }
 
+    :root {
+      --dock-bottom-gap: max(8px, calc(env(safe-area-inset-bottom, 0px) * .45));
+      --mobile-dock-height: calc(62px + var(--dock-bottom-gap));
+    }
+
     #main-app .dock-container {
       margin-top: calc(-1 * var(--mobile-dock-height));
+      padding-block: 5px var(--dock-bottom-gap);
       padding-inline: max(11px, env(safe-area-inset-left)) max(11px, env(safe-area-inset-right));
       pointer-events: none;
     }
