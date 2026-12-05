@@ -474,9 +474,10 @@ html body { background: var(--canvas); color: var(--ink); font-family: var(--bod
 
 @media (max-width: 740px) {
   #login-view { padding-inline: clamp(16px, 5vw, 26px); }
-  .login-shell { grid-template-columns: minmax(0, 1fr); gap: 8px; width: min(100%, 450px); align-content: center; }
+  #login-view { padding-block: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-bottom)); }
+  .login-shell { grid-template-columns: minmax(0, 1fr); gap: 6px; width: min(100%, 450px); min-height: 0; align-content: center; }
   #login-view .login-brand { justify-content: center; }
-  #login-view .login-brand .brand-mark { width: 44px; height: 44px; }
+  #login-view .login-brand .brand-mark { width: 38px; height: 38px; }
   #login-view .login-panel { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; min-height: 0; }
   #login-view .login-intro {
     grid-column: 1;
@@ -485,22 +486,28 @@ html body { background: var(--canvas); color: var(--ink); font-family: var(--bod
     justify-items: center;
     align-items: start;
     min-height: 0;
-    padding: 20px 16px 14px;
+    padding: 14px 14px 10px;
     border-radius: 0;
     background-image: url("assets/login-shore.svg");
     background-size: 100% 55%;
     text-align: center;
   }
   #login-view .login-intro-copy { grid-column: 1; grid-row: 1; justify-self: center; }
-  #login-view .login-intro h2 { font-size: clamp(25px, 7vw, 29px); }
-  #login-view .login-intro p { font-size: 11px; margin: 7px auto 0; }
-  #login-view .login-study-index { grid-column: 1; grid-row: 2; margin-top: 12px; }
-  #login-view .login-study-index li { align-items: center; gap: 3px; padding: 8px 4px; text-align: center; }
+  #login-view .login-intro h2 { font-size: clamp(23px, 6.5vw, 27px); }
+  #login-view .login-intro p { font-size: 11px; margin: 5px auto 0; }
+  #login-view .login-study-index { grid-column: 1; grid-row: 2; margin-top: 8px; }
+  #login-view .login-study-index li { align-items: center; gap: 3px; padding: 6px 4px; text-align: center; }
   #login-view .login-study-index strong { font-size: 11px; }
-  #login-view .login-study-art { grid-column: 1; grid-row: 3; width: min(100%, 270px); height: 160px; margin: 10px auto 0; }
-  #login-view .login-mascot { right: 7%; width: min(58%, 162px); }
-  #login-view .login-card { grid-column: 1; padding: 22px 20px; border-inline-start: 0; border-top: 1px solid var(--glass-border); }
-  #login-buttons { margin-top: 17px; gap: 9px; }
+  #login-view .login-study-art { display: none; }
+  #login-view .login-card { grid-column: 1; padding: 15px 16px; border-inline-start: 0; border-top: 1px solid var(--glass-border); }
+  #login-view .login-card h1 { margin-bottom: 5px; font-size: clamp(23px, 6vw, 27px) !important; }
+  #login-view .login-card p { font-size: 13px !important; }
+  #login-buttons { margin-top: 12px; gap: 7px; }
+  #login-view #btn-login-google, #login-view #btn-login-guest { min-height: 44px; padding-block: 9px; }
+  #login-view .login-card .login-storage-note { margin-bottom: 5px; }
+  #login-view .login-reg { min-height: 60px; padding-block: 7px; }
+  html.wide-device #login-view .login-shell { width: min(100%, 450px); gap: 6px; min-height: 0; align-content: center; }
+  html.wide-device #login-view .login-intro { min-height: 0; padding: 14px 14px 10px; }
 }
 @media (max-height: 570px) and (min-width: 741px) {
   #login-view .login-intro { min-height: 365px; padding-top: 22px; }

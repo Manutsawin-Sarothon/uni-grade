@@ -87,6 +87,31 @@ check('CSV supports quoted commas/newlines/escaped quotes',()=>assert.equal(run(
 check('CSV preserves zero credit',()=>assert.equal(run(`csvSubjects('subject,credits,grade\\nTest,0,A').subjects[0].credits`),0));
 check('CSV rejects invalid grades and credits',()=>assert.equal(run(`csvSubjects('Test,-3,A\\nOther,3,Z').errors.length`),2));
 check('CSV rejects unclosed quotes',()=>assert.throws(()=>run(`parseCSV('"unclosed')`)));
+run(src.slice(src.indexOf('const subjectNameCollator'),src.indexOf('const subjectSortSelect')));
+check('course sorting is stable, keeps unranked courses last and preserves the stored order',()=>{
+  const orders = run(`(()=>{
+    const subjects = [
+      normalizeSubject({id:11,name:'ทดสอบ 10',credits:3,quickMode:true,quickGrade:'F'}),
+      normalizeSubject({id:12,name:'ทดสอบ 2',credits:1,regCode:'100010',quickMode:true,quickGrade:'W'}),
+      normalizeSubject({id:13,name:'กฎหมาย',credits:3,regCode:'100002',quickMode:true,quickGrade:'A'}),
+      normalizeSubject({id:14,name:'ขับร้อง',credits:0,regCode:'100003'})
+    ];
+    const ids = rows => rows.map(({subject}) => subject.id).join(',');
+    return JSON.stringify({
+      name:ids(orderSubjectRows(subjects,'name-asc')),
+      code:ids(orderSubjectRows(subjects,'code-desc')),
+      gradeUp:ids(orderSubjectRows(subjects,'grade-asc')),
+      gradeDown:ids(orderSubjectRows(subjects,'grade-desc')),
+      credits:ids(orderSubjectRows(subjects,'credits-desc')),
+      manual:ids(orderSubjectRows(subjects,'manual')),
+      saved:subjects.map(subject=>subject.id).join(',')
+    });
+  })()`);
+  assert.deepEqual(JSON.parse(orders),{
+    name:'13,14,12,11',code:'12,14,13,11',gradeUp:'11,13,12,14',gradeDown:'13,11,12,14',
+    credits:'11,13,12,14',manual:'11,12,13,14',saved:'11,12,13,14'
+  });
+});
 check('required 3.20 rounds up to B+',()=>assert.equal(run('mapGPtoLetter(3.2)'),'B+'));
 check('storage keys separate guest and accounts',()=>{run(`storageSet('guest_mode','true')`);assert.equal(run('dataKey()'),'st_data:guest');run(`storageSet('guest_mode','false')`);assert.equal(run('dataKey()'),'st_data:user:user-a');});
 (async()=>{

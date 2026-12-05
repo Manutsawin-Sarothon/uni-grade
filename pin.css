@@ -9,7 +9,7 @@
 .pin-panel:focus:not(:focus-visible) { outline: none; }
 /* The lock screen focuses this container for number keys. Tab focuses the individual controls. */
 #pin-entry-form:focus { outline: none !important; }
-.pin-dots { display: flex; justify-content: center; gap: 11px; margin: 11px 0 19px; }
+.pin-dots { display: flex; justify-content: center; gap: 11px; min-height: 11px; margin: 11px 0 19px; }
 .pin-dots span { width: 11px; height: 11px; border: 1px solid var(--ink3); border-radius: 50%; }
 .pin-dots .filled { background: var(--accent); border-color: var(--accent); }
 .pin-keypad { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }

@@ -795,9 +795,16 @@ const hashPin = async (pin, salt) => {
 };
 const createPinRecord = async pin => {
   const salt = bytesToBase64(crypto.getRandomValues(new Uint8Array(16)));
-  return { version: 2, salt, hash: await hashPin(pin, salt) };
+  return { version: 2, salt, hash: await hashPin(pin, salt), length: pin.length };
 };
 const getPinRecord = () => { try { return JSON.parse(storageGet(PIN_KEY)); } catch { return null; } };
+const validPinLength = length => [4, 5, 6].includes(length);
+const storedPinLength = () => {
+  const record = getPinRecord();
+  if (record?.salt && record?.hash) return validPinLength(record.length) ? record.length : 0;
+  const legacy = storageGet('app_pin') || '';
+  return /^[0-9]{4,6}$/.test(legacy) ? legacy.length : 0;
+};
 const verifyStoredPin = async pin => {
   const record = getPinRecord();
   if (record?.salt && record?.hash) return (await hashPin(pin, record.salt)) === record.hash;
@@ -848,34 +855,48 @@ function bindPinPad(id, onConfirm) {
   const feedback = form.querySelector('.pin-feedback');
   const dots = form.querySelector('.pin-dots');
   const count = form.querySelector('.pin-count');
+  const autoUnlock = id === 'pin-entry-form';
+  const entryHint = autoUnlock ? document.getElementById('pin-entry-hint') : null;
   const requiresStoredPin = id !== 'pin-setup-form';
   let waitTimer;
+  let autoSubmitTimer;
   let generation = 0;
   keys.innerHTML = '123456789'.split('').map(number =>
     `<button type="button" data-pin-key="${number}">${number}</button>`).join('') +
     '<span aria-hidden="true"></span><button type="button" data-pin-key="0">0</button><button type="button" data-pin-key="Backspace" aria-label="ลบตัวเลขล่าสุด">⌫</button>';
   const buttons = [...keys.querySelectorAll('button')];
   let pin = '';
+  let expectedLength = 0;
   let busy = false;
   const render = () => {
     clearTimeout(waitTimer);
     const delay = requiresStoredPin ? getPinDelay() : 0;
-    confirm.disabled = busy || pin.length < 4 || delay > 0;
+    const ready = expectedLength ? pin.length === expectedLength : pin.length >= 4;
+    confirm.disabled = busy || !ready || delay > 0;
     buttons.forEach(button => { button.disabled = busy || delay > 0; });
     if (delay > 0 && form.getClientRects().length) {
       feedback.textContent = `ลองอีกครั้งใน ${Math.ceil(delay / 1000)} วินาที`;
       waitTimer = setTimeout(() => { feedback.textContent = ''; render(); }, Math.min(delay, 1000));
     }
-    const message = pin.length ? `กรอกแล้ว ${pin.length} หลัก` : '';
+    const progress = expectedLength ? `${pin.length} จาก ${expectedLength}` : pin.length;
+    const message = pin.length ? `กรอกแล้ว ${progress} หลัก` : '';
     if (count.textContent !== message) count.textContent = message;
-    dots.innerHTML = Array.from({length:Math.max(4,pin.length)}, (_, index) =>
+    const visibleSlots = expectedLength || (requiresStoredPin ? pin.length : Math.max(4, pin.length));
+    dots.innerHTML = Array.from({length:visibleSlots}, (_, index) =>
       `<span class="${index < pin.length ? 'filled' : ''}"></span>`).join('');
   };
   const edit = key => {
     if (busy || (requiresStoredPin && getPinDelay() > 0)) return;
-    pin = key === 'Backspace' ? pin.slice(0, -1) : (pin + key).slice(0, 6);
+    clearTimeout(autoSubmitTimer);
+    const deleting = key === 'Backspace';
+    pin = deleting ? pin.slice(0, -1) : (pin + key).slice(0, expectedLength || 6);
     feedback.textContent = '';
     render();
+    if (!autoUnlock || deleting || confirm.disabled) return;
+
+    // Give a longer PIN time to arrive when an older record has no saved length.
+    if (expectedLength || pin.length === 6) form.requestSubmit();
+    else autoSubmitTimer = setTimeout(() => form.requestSubmit(), 240);
   };
   keys.addEventListener('click', event => {
     const key = event.target.closest('[data-pin-key]')?.dataset.pinKey;
@@ -890,13 +911,17 @@ function bindPinPad(id, onConfirm) {
   form.addEventListener('focus', render);
   form.addEventListener('submit', async event => {
     event.preventDefault();
+    clearTimeout(autoSubmitTimer);
     if (confirm.disabled) return;
     const attempt = generation;
     const isCurrent = () => attempt === generation;
     busy = true;
     render();
     try {
-      await onConfirm(pin, isCurrent);
+      if (await onConfirm(pin, isCurrent) === false && isCurrent()) {
+        feedback.textContent = 'กรอกหลักที่เหลือ หรือกดลบเพื่อลองใหม่';
+        form.focus({preventScroll:true});
+      }
     } catch (error) {
       if (!isCurrent()) return;
       pin = '';
@@ -909,19 +934,36 @@ function bindPinPad(id, onConfirm) {
   });
   render();
   return {
-    clear: () => { generation++; pin = ''; feedback.textContent = ''; render(); },
+    clear: () => {
+      generation++;
+      clearTimeout(autoSubmitTimer);
+      pin = '';
+      feedback.textContent = '';
+      expectedLength = requiresStoredPin ? storedPinLength() : 0;
+      if (entryHint) {
+        entryHint.textContent = expectedLength
+          ? `กรอก PIN ${expectedLength} หลักเพื่อปลดล็อกอัตโนมัติ`
+          : 'กรอก PIN เพื่อปลดล็อกอัตโนมัติ';
+      }
+      render();
+    },
     focus: () => form.focus({preventScroll:true})
   };
 }
 
-const confirmStoredPin = async (pin, isCurrent) => {
+const confirmStoredPin = async (pin, isCurrent, allowMoreDigits = false) => {
   const remaining = getPinDelay();
   if (remaining > 0) throw new Error(`ลองใหม่ใน ${Math.ceil(remaining / 1000)} วินาที`);
   const matched = await verifyStoredPin(pin);
   if (!isCurrent()) return;
   if (!matched) {
     const delay = recordPinFailure();
+    if (allowMoreDigits) return false;
     throw new Error(delay ? `PIN ไม่ถูกต้อง ลองใหม่ใน ${Math.ceil(delay / 1000)} วินาที` : 'PIN ไม่ถูกต้อง');
+  }
+  const record = getPinRecord();
+  if (record?.salt && record.hash && !validPinLength(record.length)) {
+    storageSet(PIN_KEY, JSON.stringify({ ...record, length: pin.length }));
   }
   clearPinFailures();
 };
@@ -934,7 +976,8 @@ function askForPin(title, detail, action) {
   openModal('settings-pin-verify');
 }
 const pinEntry = bindPinPad('pin-entry-form', async (pin, isCurrent) => {
-  await confirmStoredPin(pin, isCurrent);
+  const allowMoreDigits = pin.length < 6 && !storedPinLength();
+  if (await confirmStoredPin(pin, isCurrent, allowMoreDigits) === false) return false;
   if (!isCurrent() || document.getElementById('pin-entry-view').style.display === 'none') return;
   pinEntry.clear();
   triggerWelcomeAndStart();
@@ -1558,9 +1601,10 @@ const renderDashboard = () => {
           <img src="assets/nual-gpa-book.webp" width="150" height="133" alt="">
         </picture>
       </div>
-      <button type="button" class="gpa-hero-footer" onclick="window.switchView('targets')" aria-label="วางแผนเกรด">
+      <button type="button" class="gpa-hero-footer" onclick="window.switchView('targets')">
         <span>สะสม <strong class="grade-letter">${cum.gpa === null ? '–' : cum.gpa.toFixed(2)}</strong></span>
         <span>${completedCredits + remainingCredits} หน่วยกิตในเทอมนี้</span>
+        <span class="sr-only">วางแผนเกรด</span>
         ${UI_ICONS.arrowUpRight}
       </button>
       <p class="gpa-hero-note grade-letter ${isReachable ? '' : 'goal-alert'}"${isReachable ? ' hidden' : ''}>${goalMessage}</p>
@@ -1688,14 +1732,55 @@ const renderGpaTrend = (id, chartKey, {tooltip, spanGaps = true, xTick, emptyMes
   });
 };
 
+const subjectNameCollator = new Intl.Collator('th', { numeric: true, sensitivity: 'base' });
+const subjectSortKeys = {
+  name: ({ subject }) => subject.name,
+  code: ({ subject }) => subject.regCode ? Number(subject.regCode) : null,
+  grade: ({ grade }) => grade.gp,
+  credits: ({ subject }) => subject.credits
+};
+
+const orderSubjectRows = (subjects, order) => {
+  const rows = subjects.map(subject => {
+    const result = calcSubject(subject);
+    return { subject, result, grade: scoreToGrade(result.score, subject) };
+  });
+  const [field, direction] = order.split('-');
+  if (!Object.hasOwn(subjectSortKeys, field)) return rows;
+
+  const getKey = subjectSortKeys[field];
+  const sign = direction === 'desc' ? -1 : 1;
+  return rows.sort((a, b) => {
+    const first = getKey(a);
+    const second = getKey(b);
+    // Uncoded courses and results outside the GPA scale stay last in either direction.
+    if (first === null || second === null) return Number(first === null) - Number(second === null);
+    return sign * (field === 'name' ? subjectNameCollator.compare(first, second) : first - second);
+  });
+};
+
+const subjectSortSelect = document.getElementById('subject-sort');
+let subjectSort = storageGet('st_subject_sort') || 'manual';
+const setSubjectSort = order => {
+  subjectSort = order;
+  storageSet('st_subject_sort', order);
+};
+
 const renderSubjectsList = () => {
   const subjects = getSubjects();
   const isReorderMode = window.subjectsReorderMode || false;
-  
+  const gradesHidden = document.documentElement.classList.contains('hide-grades');
+  for (const option of subjectSortSelect.querySelectorAll('[data-grade-sort]')) {
+    option.disabled = gradesHidden;
+    option.hidden = gradesHidden;
+  }
+  subjectSortSelect.value = isReorderMode || (gradesHidden && subjectSort.startsWith('grade-')) ? 'manual' : subjectSort;
+  if (!subjectSortSelect.value) subjectSortSelect.value = 'manual';
+  subjectSortSelect.disabled = isReorderMode || subjects.length < 2;
+
   const grid = document.getElementById('subjects-grid');
-  
-  grid.innerHTML = subjects.map((s, idx) => {
-    const r = calcSubject(s), g = scoreToGrade(r.score, s);
+  const rows = orderSubjectRows(subjects, subjectSortSelect.value);
+  grid.innerHTML = rows.map(({ subject: s, result: r, grade: g }, idx) => {
     const wBan = g.letter === 'W' ? `<span style="font-size:10px; font-weight:800; background:var(--surface-dim); padding:2px 10px; border-radius:100px; margin-bottom:12px; display:inline-block; border: 1px solid var(--glass-border);">ถอนรายวิชา</span>` : '';
     const dragHandle = isReorderMode ? `<span class="course-reorder">
       <button type="button" data-move="-1" aria-label="เลื่อน ${escapeHTML(s.name)} ขึ้น" ${idx === 0 ? 'disabled' : ''}>↑</button>
@@ -2343,10 +2428,16 @@ window.startSubjectDraft = () => {
 };
 document.getElementById('btn-add-subject')?.addEventListener('click', window.startSubjectDraft);
 
-// Toggle Reorder Mode
+subjectSortSelect.addEventListener('change', () => {
+  setSubjectSort(subjectSortSelect.value);
+  renderSubjectsList();
+});
+
 document.getElementById('btn-toggle-reorder')?.addEventListener('click', async () => {
+  setSubjectSort('manual');
   window.subjectsReorderMode = true;
   renderSubjectsList();
+  document.getElementById('btn-reorder-subjects').focus();
   try {
     await FEATURE_LIBRARIES.sortable();
     if (currentView === 'subjects' && window.subjectsReorderMode) renderSubjectsList();
@@ -2355,10 +2446,10 @@ document.getElementById('btn-toggle-reorder')?.addEventListener('click', async (
   }
 });
 
-// Finish Reorder Mode
 document.getElementById('btn-reorder-subjects')?.addEventListener('click', () => {
   window.subjectsReorderMode = false;
   renderSubjectsList();
+  document.getElementById('btn-toggle-reorder').focus();
   toast('บันทึกลำดับเรียบร้อย');
 });
 

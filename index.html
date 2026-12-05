@@ -1441,7 +1441,7 @@ input:checked + .slider:before { transform: translateX(18px); }
 <link rel="stylesheet" href="studio.css?v=3">
 <link rel="stylesheet" href="buu-import.css?v=2">
 <link rel="stylesheet" href="gemini-coach.css?v=2">
-<link rel="stylesheet" href="pin.css?v=2">
+<link rel="stylesheet" href="pin.css?v=3">
 <link rel="stylesheet" href="mobile-layout.css?v=2">
 <link rel="stylesheet" href="workspace.css?v=4">
 <link rel="stylesheet" href="unigrade-pwa.css?v=50">
@@ -1733,6 +1733,7 @@ input:checked + .slider:before { transform: translateX(18px); }
     }
   }
 </style>
+<link rel="stylesheet" href="liquid-glass.css?v=8">
 </head>
 <body>
 
@@ -1768,8 +1769,9 @@ input:checked + .slider:before { transform: translateX(18px); }
   <div class="settings-panel" role="region" aria-label="ตั้งค่า">
     <!-- Body -->
     <div class="settings-body">
-      <button type="button" class="settings-profile" aria-label="โปรไฟล์นิสิต" aria-haspopup="dialog" onclick="openStudentProfile()">
-        <img id="modal-profile-img" src="" alt="รูปโปรไฟล์" style="width:56px;height:56px;border-radius:50%;object-fit:cover;border:2px solid var(--accent);flex-shrink:0;">
+      <button type="button" class="settings-profile" aria-haspopup="dialog" onclick="openStudentProfile()">
+        <span class="sr-only">เปิดโปรไฟล์นิสิต</span>
+        <img id="modal-profile-img" src="" alt="" style="width:56px;height:56px;border-radius:50%;object-fit:cover;border:2px solid var(--accent);flex-shrink:0;">
         <div style="overflow:hidden;flex:1;">
           <div id="modal-profile-name" style="font-size:17px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">ผู้ใช้งาน</div>
           <div id="modal-profile-email" style="font-size:12px;color:var(--ink3);font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;">เก็บข้อมูลในเครื่อง</div>
@@ -2057,19 +2059,19 @@ input:checked + .slider:before { transform: translateX(18px); }
   <main class="pin-entry-card">
     <img src="assets/nual-head.webp" width="62" height="62" alt="">
     <h1>ปลดล็อก UniGrade</h1>
-    <p class="screen-subtitle">กรอก PIN 4–6 หลักของแอป</p>
-    <div id="pin-entry-fields"><form class="pin-panel" id="pin-entry-form" tabindex="-1" aria-label="แป้นรหัส PIN">
+    <p class="screen-subtitle" id="pin-entry-hint">กรอก PIN เพื่อปลดล็อกอัตโนมัติ</p>
+    <div id="pin-entry-fields"><form class="pin-panel" id="pin-entry-form" tabindex="-1" aria-label="แป้นรหัส PIN" aria-describedby="pin-entry-hint">
         <div class="pin-dots" aria-hidden="true"></div><p class="sr-only pin-count" role="status"></p>
         <div class="pin-keypad" aria-label="ตัวเลข PIN"></div>
         <p class="detail-feedback pin-feedback" role="status"></p>
-        <button type="submit" class="btn btn-accent detail-primary" disabled>ปลดล็อก</button>
+        <button type="submit" hidden disabled>ปลดล็อก</button>
       </form></div>
   </main>
   <small class="app-copyright">© 2026 UniGrade</small>
 </div>
 
 <!-- ════ LOGIN VIEW ════ -->
-<div id="login-view" aria-labelledby="login-title" hidden>
+<div id="login-view" role="main" aria-labelledby="login-title" hidden>
   <div class="login-shell">
     <div class="login-brand"><img class="brand-mark" src="assets/nual-head.webp" width="40" height="40" alt=""><strong>UniGrade</strong></div>
     <div class="login-panel">
@@ -2124,7 +2126,7 @@ input:checked + .slider:before { transform: translateX(18px); }
 <!-- ════ MAIN APP ════ -->
 <div class="app" id="main-app" style="display: none;">
   <button type="button" class="workspace-skip btn btn-accent no-print" onclick="document.getElementById('page-title').focus()">ข้ามไปเนื้อหาหลัก</button>
-  <div class="app-brand no-print">
+  <div class="app-brand no-print" role="region" aria-label="UniGrade">
     <img class="brand-mark" src="assets/nual-head.webp" alt="โลโก้ UniGrade">
     <div><strong>UniGrade</strong><small>พื้นที่วางแผนการเรียน</small></div>
     <button type="button" class="sidebar-toggle" id="sidebar-toggle" aria-label="ย่อแถบนำทาง" aria-expanded="true" aria-controls="apple-dock" title="ย่อแถบนำทาง">
@@ -2136,8 +2138,9 @@ input:checked + .slider:before { transform: translateX(18px); }
   <div class="top-bar-container no-print" id="top-nav">
     <header class="top-bar">
       <div class="mobile-app-brand"><img src="assets/nual-head.webp" width="34" height="34" alt=""><strong>UniGrade</strong></div>
-      <button type="button" class="top-bar-left" onclick="openStudentProfile()" aria-label="เปิดโปรไฟล์นิสิต" aria-haspopup="dialog">
-        <img id="profile-img" class="profile-avatar" src="" alt="รูปโปรไฟล์" role="img">
+      <button type="button" class="top-bar-left" onclick="openStudentProfile()" aria-haspopup="dialog">
+        <span class="sr-only">เปิดโปรไฟล์นิสิต</span>
+        <img id="profile-img" class="profile-avatar" src="" alt="">
         <span class="user-info">
           <span class="profile-name" id="profile-name">นักศึกษา</span>
           <span class="profile-email" id="profile-email">เก็บข้อมูลในเครื่อง</span>
@@ -2199,11 +2202,25 @@ input:checked + .slider:before { transform: translateX(18px); }
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg> เสร็จแล้ว
             </button>
             <button class="btn btn-outline" id="btn-toggle-reorder" style="gap:6px;">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg> เรียงลำดับ
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg> จัดเอง
             </button>
             
             <button class="btn btn-accent" id="btn-add-subject" style="gap:6px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg> เพิ่มวิชา</button>
           </div>
+        </div>
+        <div class="subject-sort">
+          <label for="subject-sort">เรียงตาม</label>
+          <select class="app-select" id="subject-sort" aria-controls="subjects-grid">
+            <option value="manual">ลำดับที่จัดเอง</option>
+            <option value="name-asc">ชื่อวิชา (ก–ฮ, A–Z)</option>
+            <option value="name-desc">ชื่อวิชา (ฮ–ก, Z–A)</option>
+            <option value="code-asc">รหัสวิชา (น้อยไปมาก)</option>
+            <option value="code-desc">รหัสวิชา (มากไปน้อย)</option>
+            <option value="grade-desc" data-grade-sort>เกรด (สูงไปต่ำ)</option>
+            <option value="grade-asc" data-grade-sort>เกรด (ต่ำไปสูง)</option>
+            <option value="credits-desc">หน่วยกิต (มากไปน้อย)</option>
+            <option value="credits-asc">หน่วยกิต (น้อยไปมาก)</option>
+          </select>
         </div>
         <div class="bento-grid" id="subjects-grid"></div>
         <p class="surface-callout subject-list-note"><svg class="ui-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10h.01"/></svg><span>เกรดคาดการณ์อิงจากคะแนนที่กรอกไว้<br>เกรดจริงมาจากผลที่บันทึกหรือนำเข้า</span></p>
@@ -2213,7 +2230,10 @@ input:checked + .slider:before { transform: translateX(18px); }
     <!-- VIEW: Subject Detail -->
     <div id="view-subject" class="bento-grid hide-on-print" style="display: none;">
       <section class="subject-result-card col-12">
-        <div><h2 id="subject-result-name"></h2><p class="grade-letter" id="subject-result-score"></p><small class="grade-letter" id="subject-result-grade"></small></div>
+        <div class="subject-result-copy">
+          <h2 id="subject-result-name"></h2>
+          <div><p class="grade-letter" id="subject-result-score"></p><small class="grade-letter" id="subject-result-grade"></small></div>
+        </div>
         <button type="button" class="btn btn-outline" id="btn-edit-subject" aria-haspopup="dialog">แก้ไข</button>
       </section>
       <div class="col-12 subject-identity">
@@ -2793,8 +2813,9 @@ input:checked + .slider:before { transform: translateX(18px); }
 <!-- Hidden PDF Exporter Container -->
 <div id="pdf-export-wrap"></div>
 
+<script type="module" src="liquid-glass.js?v=2"></script>
 <script type="module" id="app-bootstrap">
-  import('./app.js?v=pwa-studio-36');
+  import('./app.js?v=pwa-studio-41');
 </script>
 </body>
 </html>
